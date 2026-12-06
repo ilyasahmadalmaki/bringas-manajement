@@ -26,11 +26,9 @@
       ]
     }
   },
-  "dependencies": {
-    "electron": "^30.0.0"
-  },
   "description": "BRINGAS MANAJEMENT — Reader Desktop v1 (read-only): baca banyak channel YouTube sekaligus, realtime. Tanpa upload, tanpa live, tanpa translate, tanpa AdSense.",
   "devDependencies": {
+    "electron": "^30.0.0",
     "electron-builder": "^24.13.3"
   },
   "engines": {
