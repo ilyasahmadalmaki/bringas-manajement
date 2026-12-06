@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BRINGAS MANAJEMENT</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">BRINGAS <span class="logo-accent">MANAJEMENT</span></span>
+    <span class="tagline">Reader Desktop v1 &middot; read-only &middot; tanpa upload / live</span>
+  </div>
+  <div class="top-stats">
+    <div class="stat" title="Kuota YouTube Data API hari ini (reset 00:00 Pacific)">
+      <span class="stat-label">Sisa Kuota</span>
+      <span class="stat-value" id="quotaValue">—</span>
+      <span class="stat-sub" id="quotaLabel">—</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">Refresh Terakhir</span>
+      <span class="stat-value" id="lastRefresh">—</span>
+      <span class="stat-sub" id="channelCount">0 channel</span>
+    </div>
+  </div>
+  <div class="top-actions">
+    <button id="btnRefreshAll" class="btn btn-primary" title="Refresh semua channel (F5)">⟳ Refresh Semua</button>
+    <button id="btnAddChannel" class="btn btn-accent">+ Tambah Channel</button>
+    <button id="btnExport" class="btn">Export CSV</button>
+    <button id="btnSettings" class="btn">⚙ Settings</button>
+  </div>
+</header>
+
+<div class="disclaimer">
+  ⚠ <strong>Monet di aplikasi ini hanya PERKIRAAN</strong> (sinyal licensedContent + subscriber),
+  bukan status resmi YouTube. Status resmi yang authoritative:
+  <strong>YouTube Studio &gt; Earn</strong>.
+</div>
+
+<main>
+  <div class="toolbar">
+    <input id="searchBox" type="search" placeholder="🔍 Cari channel… (nama / ID)" aria-label="Cari channel">
+    <span id="statusLine" class="status-line">Memuat…</span>
+    <label class="auto-label" title="Auto-refresh interval bisa diubah di Settings">
+      Auto-refresh: <span id="autoInterval">10 mnt</span>
+    </label>
+  </div>
+
+  <div class="table-wrap">
+    <table id="channelTable">
+      <thead>
+        <tr>
+          <th data-sort="title">Nama Channel <span class="sort-arrow"></span></th>
+          <th data-sort="videoCount">Video Upload <span class="sort-arrow"></span></th>
+          <th data-sort="latestPublic">Terakhir Publik (WIB) <span class="sort-arrow"></span></th>
+          <th data-sort="draft">Draft <span class="sort-arrow"></span></th>
+          <th data-sort="subscriberCount">Subscriber <span class="sort-arrow"></span></th>
+          <th data-sort="watch28">Jam Tayang 28h <span class="sort-arrow"></span></th>
+          <th data-sort="watch365">Jam Tayang 12bln <span class="sort-arrow"></span></th>
+          <th data-sort="monet">Monet (perkiraan) <span class="sort-arrow"></span></th>
+          <th>Status</th>
+          <th>Aksi</th>
+        </tr>
+      </thead>
+      <tbody id="channelBody">
+        <tr><td colspan="10" class="empty">Belum ada channel. Klik <strong>+ Tambah Channel</strong> untuk menghubungkan channel YouTube (login Google, read-only).</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <section id="detailPanel" class="detail hidden" aria-live="polite">
+    <div class="detail-head">
+      <h2 id="detailTitle">Detail Channel</h2>
+      <button id="btnCloseDetail" class="btn btn-small">✕ Tutup</button>
+    </div>
+    <div id="detailBody" class="detail-body"></div>
+  </section>
+</main>
+
+<!-- Modal Settings -->
+<div id="settingsModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+  <div class="modal-card">
+    <h2 id="settingsTitle">Settings</h2>
+    <p class="modal-note">Client ID / Secret dari <strong>1 project Google Cloud</strong> (OAuth Desktop app).
+    Disimpan lokal di userData. Jangan bagikan secret ke siapa pun.</p>
+    <label>Client ID
+      <input id="setClientId" type="text" placeholder="xxxxxxxx.apps.googleusercontent.com" autocomplete="off">
+    </label>
+    <label>Client Secret
+      <input id="setClientSecret" type="password" placeholder="Kosong = tidak diubah (saat ini: —)" autocomplete="off">
+    </label>
+    <label>Interval auto-refresh (menit, 1–120)
+      <input id="setInterval" type="number" min="1" max="120" value="10">
+    </label>
+    <p class="modal-note">Kuota hari ini hanya tampil di header (sisa / 10.000). Reset ikut 00:00 Pacific.</p>
+    <div class="modal-actions">
+      <button id="btnSaveSettings" class="btn btn-primary">Simpan</button>
+      <button id="btnCancelSettings" class="btn">Batal</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal hapus channel -->
+<div id="confirmModal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="modal-card">
+    <h2>Hapus Channel?</h2>
+    <p id="confirmText">Channel akan dihapus dari daftar beserta token &amp; cache-nya.</p>
+    <div class="modal-actions">
+      <button id="btnConfirmRemove" class="btn btn-danger">Hapus</button>
+      <button id="btnCancelRemove" class="btn">Batal</button>
+    </div>
+  </div>
+</div>
+
+<script src="renderer.js"></script>
+</body>
+</html>

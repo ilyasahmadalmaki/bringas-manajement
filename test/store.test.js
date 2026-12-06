@@ -1,0 +1,75 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { ChannelStore } = require('../src/lib/store');
+const { TokenStore } = require('../src/lib/tokenStore');
+
+function tmpDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'bringas-test-'));
+}
+
+test('ChannelStore: tambah / duplikat / maks 10 / hapus / cache / settings', () => {
+  const dir = tmpDir();
+  const store = new ChannelStore(path.join(dir, 'data.json'));
+  assert.equal(store.getChannels().length, 0);
+  assert.ok(store.addChannel({ channelId: 'UC1', title: 'Satu' }).ok);
+  assert.ok(!store.addChannel({ channelId: 'UC1', title: 'Satu' }).ok);
+  for (let i = 2; i <= 10; i++) assert.ok(store.addChannel({ channelId: `UC${i}`, title: `C${i}` }).ok);
+  assert.equal(store.addChannel({ channelId: 'UC11', title: 'Lebih' }).reason, 'maksimal 10 channel');
+  // Persist: load ulang dari file yang sama.
+  const store2 = new ChannelStore(path.join(dir, 'data.json'));
+  assert.equal(store2.getChannels().length, 10);
+  // Cache snapshot.
+  store2.setCache('UC1', { videoCount: 5 });
+  const c = store2.getCache('UC1');
+  assert.equal(c.isCache, true);
+  assert.equal(c.data.videoCount, 5);
+  // Hapus channel ikut hapus cache.
+  assert.ok(store2.removeChannel('UC1'));
+  assert.equal(store2.getCache('UC1'), null);
+  // Settings + sanitasi interval.
+  store2.saveSettings({ refreshIntervalMinutes: 999 });
+  assert.equal(store2.getSettings().refreshIntervalMinutes, 120);
+  store2.saveSettings({ refreshIntervalMinutes: 0 });
+  assert.equal(store2.getSettings().refreshIntervalMinutes, 1);
+  // Manual monet toggle.
+  assert.ok(store2.setManualMonet('UC2', 'monet'));
+  assert.equal(store2.getChannel('UC2').manualMonet, 'monet');
+  assert.ok(!store2.setManualMonet('UC2', 'ngawur'));
+});
+
+test('ChannelStore: file rusak -> mulai kosong, tidak crash', () => {
+  const dir = tmpDir();
+  const p = path.join(dir, 'data.json');
+  fs.writeFileSync(p, '{rusak', 'utf8');
+  const store = new ChannelStore(p);
+  assert.equal(store.getChannels().length, 0);
+});
+
+test('TokenStore fallback AES: simpan/ambil/hapus, file tidak berisi plaintext', () => {
+  const dir = tmpDir();
+  const ts = new TokenStore(dir, null); // tanpa safeStorage -> AES-GCM
+  assert.ok(ts.save('UC1', 'refresh-token-rahasia-123'));
+  assert.equal(ts.get('UC1'), 'refresh-token-rahasia-123');
+  const raw = fs.readFileSync(path.join(dir, 'tokens.enc.json'), 'utf8');
+  assert.ok(!raw.includes('refresh-token-rahasia-123'), 'token tidak boleh plaintext di file');
+  // Load ulang dari disk.
+  const ts2 = new TokenStore(dir, null);
+  assert.equal(ts2.get('UC1'), 'refresh-token-rahasia-123');
+  ts2.remove('UC1');
+  assert.equal(ts2.get('UC1'), null);
+});
+
+test('TokenStore: safeStorage override (mock) dipakai kalau ada', () => {
+  const dir = tmpDir();
+  const fake = {
+    encryptString: (s) => Buffer.from(`ENC:${s}`, 'utf8'),
+    decryptString: (b) => b.toString('utf8').replace(/^ENC:/, ''),
+  };
+  const ts = new TokenStore(dir, fake);
+  ts.save('UC9', 'tok-xyz');
+  assert.equal(ts.get('UC9'), 'tok-xyz');
+});

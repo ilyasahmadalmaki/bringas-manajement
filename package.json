@@ -1,0 +1,49 @@
+{
+  "author": "HYDRA TEAM BRINGAS",
+  "build": {
+    "appId": "id.bringas.manajement",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "index.html",
+      "styles.css",
+      "renderer.js",
+      "src/**/*",
+      "package.json"
+    ],
+    "nsis": {
+      "allowToChangeInstallationDirectory": true,
+      "oneClick": false
+    },
+    "productName": "BRINGAS MANAJEMENT",
+    "win": {
+      "artifactName": "${productName}-Setup-${version}.${ext}",
+      "target": [
+        "nsis"
+      ]
+    }
+  },
+  "dependencies": {
+    "electron": "^30.0.0"
+  },
+  "description": "BRINGAS MANAJEMENT — Reader Desktop v1 (read-only): baca banyak channel YouTube sekaligus, realtime. Tanpa upload, tanpa live, tanpa translate, tanpa AdSense.",
+  "devDependencies": {
+    "electron-builder": "^24.13.3"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "UNLICENSED",
+  "main": "main.js",
+  "name": "bringas-manajement",
+  "private": true,
+  "scripts": {
+    "build": "electron-builder --win --x64",
+    "start": "electron .",
+    "test": "node --test test/*.test.js"
+  },
+  "version": "1.0.0"
+}
