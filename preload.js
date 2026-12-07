@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('bringas', {
   setManualMonet: (channelId, value) => ipcRenderer.invoke('bringas:setManualMonet', channelId, value),
   uploadVideo: (payload) => ipcRenderer.invoke('bringas:uploadVideo', payload),
   reauthChannel: (channelId) => ipcRenderer.invoke('bringas:reauthChannel', channelId),
+  getPlaylists: (channelId) => ipcRenderer.invoke('bringas:getPlaylists', channelId),
   getSettings: () => ipcRenderer.invoke('bringas:getSettings'),
   saveSettings: (patch) => ipcRenderer.invoke('bringas:saveSettings', patch),
   exportCsv: () => ipcRenderer.invoke('bringas:exportCsv'),

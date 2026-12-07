@@ -5,13 +5,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {
-  UPLOAD_COST,
   THUMBNAIL_COST,
+  PLAYLIST_COST,
   THUMBNAIL_MAX_BYTES,
   TAG_MAX_TOTAL_CHARS,
   UPLOAD_INIT_URL,
   YOUTUBE_CATEGORIES,
-  uploadTotalCost,
+  uploadPoolCost,
   parseTags,
   normalizeTags,
   validateThumbnailFile,
@@ -190,8 +190,17 @@ test('isScopeError: Error tanpa status -> false', () => {
 
 // --- konstanta ---
 
-test('konstanta: UPLOAD_COST 1600 dan UPLOAD_INIT_URL resumable', () => {
-  assert.equal(UPLOAD_COST, 1600);
+// --- konstanta (v2.3: videos.insert TIDAK lagi makan pool 10.000) ---
+
+test('konstanta: uploadPoolCost 0 tanpa thumbnail, 50 dengan thumbnail', () => {
+  // Upload sendiri = 1 slot dari bucket 100/hari, 0 unit pool.
+  // Yang makan pool hanya thumbnail (50 unit) dan playlist (50 unit).
+  assert.equal(uploadPoolCost(false), 0);
+  assert.equal(uploadPoolCost(true), 50);
+  assert.equal(uploadPoolCost(false, true), 50);
+  assert.equal(uploadPoolCost(true, true), 100);
+  assert.equal(THUMBNAIL_COST, 50);
+  assert.equal(PLAYLIST_COST, 50);
   assert.ok(UPLOAD_INIT_URL.includes('uploadType=resumable'));
   assert.ok(UPLOAD_INIT_URL.includes('part=snippet,status'));
 });
@@ -451,8 +460,10 @@ test('konstanta v2.2.2: THUMBNAIL_COST 50, maks 50MB, 15 kategori, total 1650', 
   assert.equal(TAG_MAX_TOTAL_CHARS, 500);
   assert.equal(YOUTUBE_CATEGORIES.length, 15);
   assert.equal(YOUTUBE_CATEGORIES.find((c) => c.id === '10').label, 'Music');
-  assert.equal(uploadTotalCost(false), 1600);
-  assert.equal(uploadTotalCost(true), 1650);
+  assert.equal(uploadPoolCost(false), 0);
+  assert.equal(uploadPoolCost(true), 50);
+  assert.equal(uploadPoolCost(false, true), 50);
+  assert.equal(uploadPoolCost(true, true), 100);
 });
 
 // --- v2.2.2: uploadThumbnail ---

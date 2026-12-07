@@ -11,6 +11,10 @@ const SCOPES = [
   'https://www.googleapis.com/auth/yt-analytics-monetary.readonly',
   // v2.2: upload — scope baru; token lama TIDAK punya scope ini, user harus login ulang sekali.
   'https://www.googleapis.com/auth/youtube.upload',
+  // v2.3: playlist — playlistItems.insert TIDAK bisa pakai youtube.upload
+  // (dok resmi: butuh youtube / youtube.force-ssl / youtubepartner).
+  // Token lama TIDAK punya scope ini, user harus login ulang sekali per channel.
+  'https://www.googleapis.com/auth/youtube',
 ];
 
 const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';

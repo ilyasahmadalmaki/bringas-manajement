@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { getChannel, getUploadsPlaylistId, getLatestPublicVideo, getDraftCount, getVideoDetails } = require('../src/lib/youtube');
+const { getChannel, getUploadsPlaylistId, getLatestPublicVideo, getDraftCount, getVideoDetails, getVideoStatistics, getPlaylists, addVideoToPlaylist } = require('../src/lib/youtube');
 
 // Mock fetch: route berdasarkan URL.
 function mockFetch(routes) {
@@ -161,4 +161,121 @@ test('getVideoDetails: licensedContent terbaca', async () => {
 test('getChannel: error API dilempar dengan status', async () => {
   const fetchFn = async () => ({ ok: false, status: 403, json: async () => ({ error: { message: 'quotaExceeded' } }) });
   await assert.rejects(() => getChannel('UC123', 'tok', fetchFn), /quotaExceeded/);
+});
+
+// ---- getVideoStatistics (v2.3: Top Video di detail view) ----
+
+test('getVideoStatistics: batch 50 ID, 1 unit per batch', async () => {
+  const calls = [];
+  const fetchFn = async (url) => {
+    calls.push(url);
+    return {
+      ok: true, status: 200,
+      json: async () => ({
+        items: [
+          { id: 'v1', statistics: { viewCount: '100' } },
+          { id: 'v2', statistics: { viewCount: '5000' } },
+          { id: 'v3', statistics: { viewCount: '0' } },
+        ],
+      }),
+    };
+  };
+  const out = await getVideoStatistics(['v1', 'v2', 'v3'], 'tok', fetchFn);
+  assert.equal(calls.length, 1, '3 id = 1 batch = 1 panggilan');
+  assert.ok(calls[0].includes('part=statistics'), 'part harus statistics');
+  assert.equal(out.length, 3);
+  assert.deepEqual(out[1], { videoId: 'v2', viewCount: 5000 });
+  assert.deepEqual(out[2], { videoId: 'v3', viewCount: 0 });
+});
+
+test('getVideoStatistics: 60 id -> 2 batch (50 + 10)', async () => {
+  const calls = [];
+  const fetchFn = async (url) => {
+    calls.push(url);
+    const ids = new URL(url).searchParams.get('id').split(',');
+    return {
+      ok: true, status: 200,
+      json: async () => ({ items: ids.map((id) => ({ id, statistics: { viewCount: '1' } })) }),
+    };
+  };
+  const ids = Array.from({ length: 60 }, (_, i) => `v${i}`);
+  const out = await getVideoStatistics(ids, 'tok', fetchFn);
+  assert.equal(calls.length, 2);
+  assert.equal(new URL(calls[0]).searchParams.get('id').split(',').length, 50);
+  assert.equal(new URL(calls[1]).searchParams.get('id').split(',').length, 10);
+  assert.equal(out.length, 60);
+});
+
+test('getVideoStatistics: daftar kosong -> [] tanpa panggilan', async () => {
+  let called = 0;
+  const fetchFn = async () => { called += 1; return { ok: true, status: 200, json: async () => ({ items: [] }) }; };
+  assert.deepEqual(await getVideoStatistics([], 'tok', fetchFn), []);
+  assert.equal(called, 0);
+});
+
+// ---- getPlaylists + addVideoToPlaylist (v2.3: playlist di form upload) ----
+
+test('getPlaylists: playlists.list channelId + maxResults 50, judul terbaca', async () => {
+  let seenUrl = '';
+  const fetchFn = async (url) => {
+    seenUrl = url;
+    return {
+      ok: true, status: 200,
+      json: async () => ({
+        items: [
+          { id: 'PL1', snippet: { title: 'Musik Malam' } },
+          { id: 'PL2', snippet: { title: 'Drive Santai' } },
+          { id: '', snippet: { title: 'Tanpa ID — harus dibuang' } },
+        ],
+      }),
+    };
+  };
+  const out = await getPlaylists('UC123', 'tok', fetchFn);
+  assert.ok(seenUrl.includes('/playlists'), 'harus memanggil playlists.list');
+  assert.ok(seenUrl.includes('channelId=UC123'), 'harus membawa channelId channel tujuan');
+  assert.ok(seenUrl.includes('part=snippet'), 'harus membawa part=snippet');
+  assert.ok(seenUrl.includes('maxResults=50'), 'harus membawa maxResults=50');
+  assert.equal(out.length, 2, 'item tanpa ID harus dibuang');
+  assert.deepEqual(out[0], { playlistId: 'PL1', title: 'Musik Malam' });
+  assert.deepEqual(out[1], { playlistId: 'PL2', title: 'Drive Santai' });
+});
+
+test('getPlaylists: channelId kosong -> [] tanpa panggilan', async () => {
+  let called = 0;
+  const fetchFn = async () => { called += 1; return { ok: true, status: 200, json: async () => ({ items: [] }) }; };
+  assert.deepEqual(await getPlaylists('', 'tok', fetchFn), []);
+  assert.equal(called, 0);
+});
+
+test('getPlaylists: error API dilempar (bukan [] diam-diam)', async () => {
+  const fetchFn = async () => ({ ok: false, status: 403, json: async () => ({ error: { message: 'forbidden' } }) });
+  await assert.rejects(() => getPlaylists('UC123', 'tok', fetchFn), /forbidden/);
+});
+
+test('addVideoToPlaylist: POST playlistItems part=snippet, body playlistId + resourceId', async () => {
+  let seen = null;
+  const fetchFn = async (url, opts) => {
+    seen = { url, opts };
+    return { ok: true, status: 200, json: async () => ({ id: 'PLIabc123' }) };
+  };
+  const out = await addVideoToPlaylist('PL1', 'VID9', 'tok', fetchFn);
+  assert.ok(seen.url.includes('/playlistItems'), 'harus POST ke playlistItems');
+  assert.ok(seen.url.includes('part=snippet'), 'harus membawa part=snippet');
+  assert.equal(seen.opts.method, 'POST');
+  const body = JSON.parse(seen.opts.body);
+  assert.equal(body.snippet.playlistId, 'PL1');
+  assert.equal(body.snippet.resourceId.kind, 'youtube#video');
+  assert.equal(body.snippet.resourceId.videoId, 'VID9');
+  assert.equal(out.playlistItemId, 'PLIabc123');
+});
+
+test('addVideoToPlaylist: 403 scope -> error membawa status 403 (untuk pesan login ulang)', async () => {
+  const fetchFn = async () => ({
+    ok: false, status: 403,
+    json: async () => ({ error: { message: 'The request cannot be completed because the client does not have sufficient permission.' } }),
+  });
+  await assert.rejects(
+    () => addVideoToPlaylist('PL1', 'VID9', 'tok', fetchFn),
+    (e) => { assert.equal(e.status, 403); return true; },
+  );
 });

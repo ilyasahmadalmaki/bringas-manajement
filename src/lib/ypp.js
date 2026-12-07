@@ -121,7 +121,7 @@ function appendHistoryPoint(history, point, now = new Date()) {
  * Delta tren vs ~7 hari lalu.
  * Baseline = titik terbaru yang berumur >= 7 hari. Kalau tidak ada -> hasBaseline false.
  * Delta jam memakai watch28 (jendela 28 hari vs 28 hari, sebanding).
- * @param {Array<{date:string,subs:number,watch28:number,watch365:number}>} history
+ * @param {Array<{date:string,subs:number,watch28:number,watch365:number,viewCount?:number}>} history
  * @param {Date} [now=new Date()]
  * @returns {{hasBaseline:boolean, daysSpan:number, subsDelta:number, hoursDelta:number}}
  */
@@ -142,6 +142,35 @@ function trendDelta(history, now = new Date()) {
     daysSpan,
     subsDelta: (Number(latest.subs) || 0) - (Number(baseline.subs) || 0),
     hoursDelta: Math.round(((Number(latest.watch28) || 0) - (Number(baseline.watch28) || 0)) * 10) / 10,
+  };
+}
+
+/**
+ * Delta views total channel vs titik refresh SEBELUMNYA (titik mana pun,
+ * berapa pun umurnya — bukan baseline 7 hari seperti trendDelta).
+ * Dipakai baris "Views" di kartu: "+37 views sejak 6 Des".
+ * Titik lama (sebelum v2.3) tidak punya viewCount -> hasBaseline false.
+ * @param {Array<{date:string,viewCount?:number}>} history
+ * @param {Date} [now=new Date()]
+ * @returns {{hasBaseline:boolean, daysSpan:number, viewsDelta:number, baselineDate:(string|null)}}
+ */
+function viewsDelta(history, now = new Date()) {
+  const list = (Array.isArray(history) ? history : []).filter((p) => p && p.date && Number.isFinite(Date.parse(p.date)));
+  if (list.length < 2) return { hasBaseline: false, daysSpan: 0, viewsDelta: 0, baselineDate: null };
+  const latest = list[list.length - 1];
+  const baseline = list[list.length - 2];
+  const latestViews = Number(latest.viewCount);
+  const baseViews = Number(baseline.viewCount);
+  if (!Number.isFinite(latestViews) || !Number.isFinite(baseViews)) {
+    return { hasBaseline: false, daysSpan: 0, viewsDelta: 0, baselineDate: null };
+  }
+  void now;
+  const daysSpan = Math.max(1, Math.round((Date.parse(latest.date) - Date.parse(baseline.date)) / DAY_MS));
+  return {
+    hasBaseline: true,
+    daysSpan,
+    viewsDelta: latestViews - baseViews,
+    baselineDate: baseline.date,
   };
 }
 
@@ -171,4 +200,5 @@ module.exports = {
   rotationFlags,
   appendHistoryPoint,
   trendDelta,
+  viewsDelta,
 };

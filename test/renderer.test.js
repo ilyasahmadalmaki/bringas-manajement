@@ -145,7 +145,27 @@ function runRendererWithState(fixture) {
       bringas: {
         getState: async () => fixture,
         refreshAll: async () => { calls.refreshAll++; return { results: [], errors: [] }; },
-        uploadVideo: async (p) => { calls.uploadPayload = p; return { videoId: 'VID1', url: 'https://www.youtube.com/watch?v=VID1', thumbnailOk: true }; },
+        uploadVideo: async (p) => {
+          calls.uploadPayload = p;
+          return {
+            videoId: 'VID1',
+            url: 'https://www.youtube.com/watch?v=VID1',
+            thumbnailOk: true,
+            // PL2 sengaja gagal -> untuk tes sukses parsial playlist.
+            playlistOk: p.playlistId ? p.playlistId !== 'PL2' : null,
+            playlistError: p.playlistId === 'PL2' ? 'playlist tidak ditemukan' : null,
+          };
+        },
+        getPlaylists: async (channelId) => {
+          calls.playlistsFor = channelId;
+          return {
+            playlists: [
+              { playlistId: 'PL1', title: 'Musik Malam' },
+              { playlistId: 'PL2', title: 'Drive Santai' },
+            ],
+            quota: { limit: 10000, used: 97 },
+          };
+        },
         on() {},
       },
     },
@@ -279,7 +299,7 @@ test('v2.2 guard: upload — scope, tombol, modal, IPC', () => {
   assert.ok(mainSrc.includes("bringas:reauthChannel"), 'main harus punya handler reauthChannel');
   assert.ok(mainSrc.includes('NEED_REAUTH'), 'main harus menandai error scope dengan NEED_REAUTH');
   assert.ok(mainSrc.includes('uploadReady'), 'main harus menandai channel yang tokennya sudah punya scope upload');
-  assert.ok(uploadSrc.includes('UPLOAD_COST'), 'lib upload harus mengekspor UPLOAD_COST');
+  assert.ok(uploadSrc.includes('uploadPoolCost'), 'lib upload harus mengekspor uploadPoolCost (v2.3: videos.insert 0 pool)');
   assert.ok(stylesSrc.includes('.badge-due'), 'CSS badge giliran harus ada');
   assert.ok(stylesSrc.includes('.ypp-bar'), 'CSS bar YPP harus ada');
   assert.ok(stylesSrc.includes('.up-progress'), 'CSS progress upload harus ada');
@@ -515,7 +535,7 @@ test('v2.2.2 guard: semua field baru ada di markup + renderer + main + CSS', () 
   assert.ok(stylesSrc.includes('.up-check'), 'CSS .up-check harus ada');
   assert.ok(stylesSrc.includes('.up-warn'), 'CSS .up-warn harus ada');
   assert.ok(stylesSrc.includes('input[type="checkbox"]'), 'CSS checkbox harus ada');
-  for (const fn of ['parseTags', 'thumbnailDimsWarnings', 'categoryLabel', 'uploadTotalCostUnits', 'onThumbnailPicked', 'updateTagsNote', 'setThumbWarn', 'clearThumbnail']) {
+  for (const fn of ['parseTags', 'thumbnailDimsWarnings', 'categoryLabel', 'uploadPoolCostUnits', 'onThumbnailPicked', 'updateTagsNote', 'setThumbWarn', 'clearThumbnail']) {
     assert.ok(rendererSrc.includes(`function ${fn}`), `fungsi ${fn} harus ada di renderer.js`);
   }
   assert.ok(rendererSrc.includes('THUMBNAIL_COST_UNITS'), 'konstanta biaya thumbnail harus ada di renderer');
@@ -530,7 +550,7 @@ test('v2.2.2 guard: semua field baru ada di markup + renderer + main + CSS', () 
   assert.ok(mainSrc.includes('THUMBNAIL_COST'), 'main harus memakai THUMBNAIL_COST');
   assert.ok(mainSrc.includes('validateThumbnailFile'), 'main harus memvalidasi thumbnail');
   assert.ok(mainSrc.includes('normalizeTags'), 'main harus menormalisasi tag');
-  assert.ok(mainSrc.includes('uploadTotalCost'), 'main harus memakai uploadTotalCost');
+  assert.ok(mainSrc.includes('uploadPoolCost'), 'main harus memakai uploadPoolCost (v2.3: videos.insert tidak makan pool)');
   // Modal v2.2.1 tidak boleh rusak: scroll + sticky footer tetap ada.
   assert.ok(/\.modal-card\s*\{[^}]*overflow-y\s*:\s*auto/.test(stylesSrc), '.modal-card tetap scrollable');
   assert.ok(/\.modal-actions\s*\{[^}]*position\s*:\s*sticky/.test(stylesSrc), '.modal-actions tetap sticky');
@@ -580,8 +600,10 @@ test('modal v2.2.2: default field baru + catatan tag + catatan anak + thumbnail 
   assert.equal(el.upLicense.value, 'youtube', 'lisensi default harus youtube');
   assert.equal(el.upEmbed.checked, true, 'embed default ON');
   assert.equal(el.upStats.checked, true, 'stats default ON');
-  assert.ok(el.upCost.textContent.includes('1.600'), 'biaya tanpa thumbnail harus 1.600');
-  assert.ok(!el.upCost.textContent.includes('1.650'), 'biaya tanpa thumbnail tidak boleh 1.650');
+  // v2.3: biaya = 1 slot dari 100/hari, BUKAN 1.600 unit pool.
+  assert.ok(el.upCost.textContent.includes('1 dari 100 slot upload harian'), 'biaya tanpa thumbnail harus menyebut 1 dari 100 slot');
+  assert.ok(!el.upCost.textContent.includes('1.600'), 'angka lama 1.600 tidak boleh muncul di teks biaya');
+  assert.ok(!el.upCost.textContent.includes('50 unit pool'), 'tanpa thumbnail tidak boleh ada biaya pool');
 
   // Catatan tag: 2 tag -> hitungan; >500 -> dipotong.
   el.upTags.value = 'rain, sleep';
@@ -600,18 +622,19 @@ test('modal v2.2.2: default field baru + catatan tag + catatan anak + thumbnail 
   el.upKids._handlers.change[0]();
   assert.equal(el.upKidsNote.classList.contains('hidden'), true, 'catatan anak-anak harus hilang lagi');
 
-  // Thumbnail valid -> biaya jadi 1.650 + info tampil.
+  // Thumbnail valid -> biaya jadi 1 slot + 50 unit pool + info tampil.
   el.upThumb.files = [{ name: 'cover.png', size: 5000, path: '/tmp/cover.png' }];
   el.upThumb._handlers.change[0]();
-  assert.ok(el.upCost.textContent.includes('1.650'), 'biaya dengan thumbnail harus 1.650');
+  assert.ok(el.upCost.textContent.includes('1 dari 100 slot upload harian'), 'biaya dengan thumbnail tetap 1 slot dari 100');
+  assert.ok(el.upCost.textContent.includes('50 unit pool'), 'dengan thumbnail harus ada + 50 unit pool');
   assert.ok(el.upThumbInfo.textContent.includes('cover.png'), 'info thumbnail harus tampil');
 
-  // Thumbnail gif -> ditolak, biaya kembali 1.600.
+  // Thumbnail gif -> ditolak, biaya kembali tanpa pool.
   el.upThumb.files = [{ name: 'cover.gif', size: 5000, path: '/tmp/cover.gif' }];
   el.upThumb._handlers.change[0]();
   assert.ok(el.upThumbWarn.textContent.includes('JPG atau PNG'), 'gif harus ditolak dengan pesan format');
-  assert.ok(el.upCost.textContent.includes('1.600'), 'biaya harus kembali 1.600 setelah thumbnail ditolak');
-  assert.ok(!el.upCost.textContent.includes('1.650'), 'tidak boleh 1.650 setelah thumbnail ditolak');
+  assert.ok(el.upCost.textContent.includes('1 dari 100 slot upload harian'), 'biaya harus kembali menyebut 1 slot setelah thumbnail ditolak');
+  assert.ok(!el.upCost.textContent.includes('50 unit pool'), 'tidak boleh ada biaya pool setelah thumbnail ditolak');
 
   // Thumbnail >50MB -> ditolak.
   el.upThumb.files = [{ name: 'besar.png', size: 50 * 1024 * 1024 + 1, path: '/tmp/besar.png' }];
@@ -645,7 +668,9 @@ test('modal v2.2.2: payload upload membawa semua field baru + pesan thumbnail te
   assert.ok(el.upConfirmText.innerHTML.includes('2 tag'), 'ringkasan harus menyebut 2 tag');
   assert.ok(el.upConfirmText.innerHTML.includes('cover.png'), 'ringkasan harus menyebut thumbnail');
   assert.ok(el.upConfirmText.innerHTML.includes('Konten AI'), 'ringkasan harus menyebut Konten AI');
-  assert.ok(el.upConfirmText.innerHTML.includes('1.650'), 'ringkasan harus menyebut biaya 1.650');
+  assert.ok(el.upConfirmText.innerHTML.includes('1 dari 100 slot upload harian'), 'ringkasan harus menyebut 1 dari 100 slot');
+  assert.ok(el.upConfirmText.innerHTML.includes('50 unit pool'), 'ringkasan harus menyebut + 50 unit pool (thumbnail)');
+  assert.ok(!el.upConfirmText.innerHTML.includes('1.650'), 'angka lama 1.650 tidak boleh muncul di ringkasan');
 
   // Langkah 2: konfirmasi -> payload lengkap ke main.
   el.btnConfirmUpload._handlers.click[0]();
@@ -665,4 +690,301 @@ test('modal v2.2.2: payload upload membawa semua field baru + pesan thumbnail te
   assert.equal(p.thumbnailPath, '/tmp/cover.png');
   assert.ok(el.upResult.innerHTML.includes('Thumbnail terpasang'), 'hasil harus menyebut thumbnail terpasang');
   assert.ok(el.upResult.innerHTML.includes('containsSyntheticMedia'), 'hasil harus menyebut penanda AI terkirim');
+});
+
+// ---- v2.3: realtime (jujur) + kuota upload 2026 ----
+
+test('v2.3 guard: angka 1.600/1600 HILANG dari teks biaya/guard (model 3 bucket)', () => {
+  for (const [name, src] of [['renderer.js', rendererSrc], ['main.js', mainSrc], ['index.html', indexSrc]]) {
+    assert.ok(!src.includes('1600'), `${name} tidak boleh mengandung "1600"`);
+    assert.ok(!src.includes('1.600'), `${name} tidak boleh mengandung "1.600"`);
+  }
+  const uploadLibSrc = fs.readFileSync(path.join(root, 'src', 'lib', 'upload.js'), 'utf8');
+  const quotaLibSrc = fs.readFileSync(path.join(root, 'src', 'lib', 'quota.js'), 'utf8');
+  assert.ok(!uploadLibSrc.includes('1600'), 'src/lib/upload.js tidak boleh mengandung "1600"');
+  assert.ok(!uploadLibSrc.includes('1.600'), 'src/lib/upload.js tidak boleh mengandung "1.600"');
+  assert.ok(!quotaLibSrc.includes('1600'), 'src/lib/quota.js tidak boleh mengandung "1600"');
+  assert.ok(!quotaLibSrc.includes('1.600'), 'src/lib/quota.js tidak boleh mengandung "1.600"');
+  assert.ok(uploadLibSrc.includes('uploadPoolCost'), 'lib upload harus mengekspor uploadPoolCost');
+  assert.ok(quotaLibSrc.includes('UploadBucket'), 'lib quota harus mengekspor UploadBucket');
+  assert.ok(quotaLibSrc.includes('UPLOAD_DAILY_LIMIT'), 'lib quota harus punya UPLOAD_DAILY_LIMIT');
+  // Label jujur: "Views sekarang" (bukan "realtime 48 jam").
+  // Frasa "realtime 48 jam" BOLEH muncul hanya dalam penafian jujur
+  // ("bukan realtime 48 jam — angka itu hanya ada di Studio"), tidak
+  // pernah sebagai nama fitur / klaim.
+  assert.ok(rendererSrc.includes('Views'), 'label Views harus ada di renderer');
+  assert.ok(!rendererSrc.includes('>Realtime 48 Jam<'), 'tidak boleh ada label "Realtime 48 Jam"');
+  assert.ok(rendererSrc.includes('bukan "realtime 48 jam"'), 'penafian jujur harus ada di detail view');
+  assert.ok(rendererSrc.includes('Views 7 Hari'), 'kartu detail Views 7 Hari harus ada');
+  assert.ok(rendererSrc.includes('belum final'), 'catatan "belum final" harus ada di detail Views 7 Hari');
+  assert.ok(rendererSrc.includes('Views &amp; Top Video') || rendererSrc.includes('Views & Top Video'), 'kartu detail Views & Top Video harus ada');
+  assert.ok(indexSrc.includes('Upload Hari Ini'), 'label Upload Hari Ini harus ada di header index.html');
+  assert.ok(indexSrc.includes('id="uploadsTodayValue"'), 'elemen uploadsTodayValue harus ada di index.html');
+  assert.ok(indexSrc.includes('id="uploadsTodayLabel"'), 'elemen uploadsTodayLabel harus ada di index.html');
+  // Main memakai API baru.
+  assert.ok(mainSrc.includes('UploadBucket'), 'main harus memakai UploadBucket');
+  assert.ok(mainSrc.includes('getVideoStatistics'), 'main harus memakai getVideoStatistics untuk Top Video');
+  assert.ok(mainSrc.includes('queryViewsByDay'), 'main harus memakai queryViewsByDay');
+  assert.ok(mainSrc.includes('viewsDelta'), 'main harus memakai viewsDelta');
+  assert.ok(mainSrc.includes('uploadsToday'), 'main harus mengembalikan uploadsToday di getState');
+  assert.ok(mainSrc.includes('topVideos'), 'snapshot harus menyimpan topVideos');
+  assert.ok(mainSrc.includes('views7d'), 'snapshot harus menyimpan views7d');
+  assert.ok(mainSrc.includes('analyticsCallsThisRefresh'), 'snapshot harus mencatat jumlah panggilan Analytics');
+  assert.ok(mainSrc.includes('recordUpload'), 'main harus mencatat upload sukses ke UploadBucket');
+  assert.ok(rendererSrc.includes('1 dari 100 slot upload harian'), 'teks biaya baru harus ada di renderer');
+});
+
+test('header v2.3: Upload Hari Ini X/100 tampil', async () => {
+  const fixture = {
+    channels: [{ channelId: 'UCAAA', title: 'amNGDrivi', thumbnail: '' }],
+    cache: { UCAAA: { data: snapshotFixture(), isCache: true, fetchedAt: '2026-12-07T05:00:00Z' } },
+    settings: {}, quota: { limit: 10000, used: 96 }, uploadsToday: { used: 3, limit: 100, remaining: 97, date: '2026-12-07' }, quotaResetLabel: 'Reset 15:00 WIB', lastRefreshAt: '2026-12-07T06:00:00Z',
+  };
+  const el = await runRendererWithState(fixture);
+  assert.equal(el.uploadsTodayValue.textContent, '3 / 100', 'header harus tampil "3 / 100"');
+  assert.equal(el.uploadsTodayLabel.textContent, 'slot upload/hari', 'label header slot upload harus ada');
+  assert.equal(el.quotaValue.textContent, '9.904 / 10.000', 'pool tetap tampil normal (upload tidak makan pool)');
+});
+
+test('kartu v2.3: Views sekarang + delta sejak refresh terakhir', async () => {
+  const fixture = {
+    channels: [
+      { channelId: 'UCAAA', title: 'amNGDrivi', thumbnail: '' },
+      { channelId: 'UCBBB', title: 'Kanal Baru', thumbnail: '' },
+    ],
+    cache: {
+      UCAAA: { data: snapshotFixture(), isCache: true, fetchedAt: '2026-12-07T05:00:00Z' },
+      UCBBB: { data: snapshotFixture(), isCache: true, fetchedAt: '2026-12-07T05:00:00Z' },
+    },
+    trends: {
+      UCAAA: { hasBaseline: true, daysSpan: 8, subsDelta: 15, hoursDelta: 779.3, views: { hasBaseline: true, daysSpan: 3, viewsDelta: 300, baselineDate: '2026-12-04T08:00:00Z' } },
+      UCBBB: { hasBaseline: false, daysSpan: 0, subsDelta: 0, hoursDelta: 0, views: { hasBaseline: false } },
+    },
+    settings: {}, quota: { limit: 10000, used: 96 }, quotaResetLabel: 'Reset 15:00 WIB', lastRefreshAt: '2026-12-07T06:00:00Z',
+  };
+  const el = await runRendererWithState(fixture);
+  const html = el.channelGrid.innerHTML;
+  assert.ok(/Views<\/span><span class="card-value">12\.345/.test(html), 'baris Views harus tampil 12.345');
+  assert.ok(html.includes('+300 views sejak 4 Des 2026'), 'delta views +300 sejak 4 Des 2026 harus tampil');
+  assert.ok(html.includes('mulai tercatat'), 'channel tanpa histori views harus tampil "mulai tercatat"');
+  assert.ok(!html.includes('realtime 48 jam'), 'kartu tidak boleh menulis "realtime 48 jam"');
+});
+
+test('detail v2.3: Top 5 video + views 7 hari (belum final) + panggilan Analytics', async () => {
+  const fixture = {
+    channels: [{ channelId: 'UCAAA', title: 'amNGDrivi', thumbnail: '' }],
+    cache: {
+      UCAAA: { data: snapshotFixture({
+        topVideos: [
+          { videoId: 'v1', title: 'Video Paling Laris', publishedAt: '2026-11-28T10:00:00Z', viewCount: 5000, viewsDelta: 120 },
+          { videoId: 'v2', title: 'Video Kedua', publishedAt: '2026-11-20T10:00:00Z', viewCount: 3000, viewsDelta: -50 },
+        ],
+        views7d: { days: [{ date: '2026-12-04', views: 120 }, { date: '2026-12-05', views: 0 }, { date: '2026-12-06', views: 45 }], startDate: '2026-12-01', endDate: '2026-12-06' },
+        analyticsCallsThisRefresh: 4,
+      }), isCache: true, fetchedAt: '2026-12-07T05:00:00Z' },
+    },
+    trends: { UCAAA: { hasBaseline: true, daysSpan: 8, subsDelta: 15, hoursDelta: 779.3, views: { hasBaseline: true, daysSpan: 3, viewsDelta: 300, baselineDate: '2026-12-04T08:00:00Z' } } },
+    settings: {}, quota: null, quotaResetLabel: '', lastRefreshAt: null,
+  };
+  const el = await runRendererWithState(fixture);
+  const fakeTarget = {
+    closest: (sel) => (sel === '[data-channel]' ? { dataset: { channel: 'UCAAA' } } : null),
+  };
+  el.channelGrid._handlers.click[0]({ target: fakeTarget });
+  const detail = el.detailBody.innerHTML;
+  // Views & Top Video.
+  assert.ok(detail.includes('Views &amp; Top Video') || detail.includes('Views & Top Video'), 'kartu Views & Top Video harus ada');
+  assert.ok(detail.includes('Views total: <strong>12.345</strong>'), 'views total harus tampil');
+  assert.ok(detail.includes('Video Paling Laris'), 'Top Video harus tampil di detail (bukan di kartu)');
+  assert.ok(detail.includes('5.000 views'), 'views Top Video harus tampil');
+  assert.ok(detail.includes('+120 sejak refresh lalu'), 'delta Top Video naik harus tampil');
+  assert.ok(detail.includes('-50 sejak refresh lalu'), 'delta Top Video turun harus tampil');
+  // Urutan Top Video: paling banyak views dulu.
+  assert.ok(detail.indexOf('Video Paling Laris') < detail.indexOf('Video Kedua'), 'Top Video harus terurut views terbanyak dulu');
+  // Views 7 hari.
+  assert.ok(detail.includes('Views 7 Hari'), 'kartu Views 7 Hari harus ada');
+  assert.ok(detail.includes('4 Des 2026: <strong>120 views</strong>'), 'daftar hari harus tampil');
+  assert.ok(detail.includes('6 Des 2026: <strong>45 views</strong>'), 'hari terakhir harus tampil');
+  assert.ok(detail.includes('belum final'), 'catatan "data 2–3 hari terakhir belum final" harus ada');
+  // Panggilan Analytics tercatat (kuota terpisah, jangan disembunyikan).
+  assert.ok(detail.includes('Analytics: 4 panggilan (kuota terpisah)'), 'jumlah panggilan Analytics harus tampil');
+  // Judul Top Video tetap TIDAK boleh bocor ke kartu.
+  const cardHtml = el.channelGrid.innerHTML;
+  assert.ok(!cardHtml.includes('Video Paling Laris'), 'judul Top Video tidak boleh muncul di kartu');
+});
+
+test('modal v2.3: slot upload habis (100/100) -> ditolak sebelum konfirmasi', async () => {
+  const fixture = {
+    channels: [{ channelId: 'UCAAA', title: 'amNGDrivi', thumbnail: '' }],
+    cache: { UCAAA: { data: snapshotFixture(), isCache: true, fetchedAt: '2026-12-07T05:00:00Z' } },
+    settings: {}, quota: { limit: 10000, used: 96 }, uploadsToday: { used: 100, limit: 100, remaining: 0, date: '2026-12-07' }, quotaResetLabel: 'Reset 15:00 WIB', lastRefreshAt: null,
+  };
+  const el = await runRendererWithState(fixture);
+  el.btnUpload._handlers.click[0]();
+  el.upTitle.value = 'Judul Tes';
+  el.upFile.files = [{ name: 'video.mp4', size: 1000, path: '/tmp/video.mp4' }];
+  el.upFile._handlers.change[0]();
+  el.btnDoUpload._handlers.click[0]();
+  assert.ok(el.upResult.innerHTML.includes('Slot upload hari ini habis (100/100)'), 'guard 100/100 harus menolak dengan pesan jelas');
+  assert.ok(el.upResult.innerHTML.includes('Reset 15:00 WIB'), 'pesan guard harus menyebut jam reset');
+  assert.equal(el.upConfirmBox.classList.contains('hidden'), true, 'kotak konfirmasi tidak boleh tampil saat slot habis');
+  assert.equal(el.__calls.uploadPayload, undefined, 'uploadVideo tidak boleh dipanggil saat slot habis');
+});
+
+test('modal v2.3: slot masih ada (99/100) -> konfirmasi tampil, tidak ada guard', async () => {
+  const fixture = {
+    channels: [{ channelId: 'UCAAA', title: 'amNGDrivi', thumbnail: '' }],
+    cache: { UCAAA: { data: snapshotFixture(), isCache: true, fetchedAt: '2026-12-07T05:00:00Z' } },
+    settings: {}, quota: { limit: 10000, used: 96 }, uploadsToday: { used: 99, limit: 100, remaining: 1, date: '2026-12-07' }, quotaResetLabel: 'Reset 15:00 WIB', lastRefreshAt: null,
+  };
+  const el = await runRendererWithState(fixture);
+  el.btnUpload._handlers.click[0]();
+  el.upTitle.value = 'Judul Tes';
+  el.upFile.files = [{ name: 'video.mp4', size: 1000, path: '/tmp/video.mp4' }];
+  el.upFile._handlers.change[0]();
+  el.upPrivacy.selectedOptions = [{ textContent: 'Unlisted (tidak publik, bisa dibuka lewat link)' }];
+  el.btnDoUpload._handlers.click[0]();
+  assert.equal(el.upConfirmBox.classList.contains('hidden'), false, 'kotak konfirmasi harus tampil saat slot masih ada');
+  assert.ok(el.upConfirmText.innerHTML.includes('hari ini: 99/100'), 'ringkasan harus menyebut pemakaian slot hari ini');
+});
+
+// ---- v2.3: playlist di form upload ----
+
+test('v2.3 playlist guard: dropdown + scope youtube + handler main + preload', () => {
+  assert.ok(indexSrc.includes('id="upPlaylist"'), 'dropdown upPlaylist harus ada di index.html');
+  assert.ok(indexSrc.includes('Tanpa playlist'), 'opsi default "Tanpa playlist" harus ada');
+  assert.ok(indexSrc.includes('id="upPlaylistNote"'), 'catatan playlist harus ada di index.html');
+  assert.ok(rendererSrc.includes('refreshUploadPlaylists'), 'fungsi refreshUploadPlaylists harus ada');
+  assert.ok(rendererSrc.includes('updatePlaylistReadyHint'), 'fungsi updatePlaylistReadyHint harus ada');
+  assert.ok(rendererSrc.includes('bringas.getPlaylists'), 'renderer harus memanggil bringas.getPlaylists');
+  assert.ok(rendererSrc.includes('PLAYLIST_COST_UNITS'), 'konstanta biaya playlist harus ada di renderer');
+  assert.ok(rendererSrc.includes('gagal masuk playlist'), 'pesan sukses parsial playlist harus ada');
+  assert.ok(rendererSrc.includes('masuk playlist'), 'pesan sukses playlist harus ada');
+  assert.ok(rendererSrc.includes('playlistId'), 'renderer harus mengirim playlistId di payload');
+  assert.ok(oauthSrc.includes('https://www.googleapis.com/auth/youtube'), 'SCOPES harus berisi scope youtube (playlistItems.insert butuh ini, bukan youtube.upload)');
+  assert.ok(mainSrc.includes('bringas:getPlaylists'), 'main harus punya handler getPlaylists');
+  assert.ok(mainSrc.includes('addVideoToPlaylist'), 'main harus memanggil addVideoToPlaylist');
+  assert.ok(mainSrc.includes('playlistReady'), 'main harus menandai playlistReady per channel');
+  assert.ok(mainSrc.includes('playlistOk'), 'main harus mengembalikan playlistOk');
+  assert.ok(mainSrc.includes('playlistError'), 'main harus mengembalikan playlistError');
+  assert.ok(mainSrc.includes('Login ulang diperlukan untuk mengaktifkan playlist'), 'pesan 403 playlist harus jelas minta login ulang');
+  assert.ok(preloadSrc.includes('getPlaylists'), 'preload harus expose getPlaylists');
+});
+
+const tick = (n = 3) => new Promise((r) => {
+  let i = 0;
+  const step = () => { i += 1; if (i >= n) r(); else setImmediate(step); };
+  setImmediate(step);
+});
+
+test('modal v2.3 playlist: dropdown terisi dari playlists.list tiap buka modal', async () => {
+  const fixture = {
+    channels: [{ channelId: 'UCAAA', title: 'amNGDrivi', thumbnail: '', playlistReady: true }],
+    cache: { UCAAA: { data: snapshotFixture(), isCache: true, fetchedAt: '2026-12-07T05:00:00Z' } },
+    settings: {}, quota: { limit: 10000, used: 96 }, quotaResetLabel: '', lastRefreshAt: null,
+  };
+  const el = await runRendererWithState(fixture);
+  el.btnUpload._handlers.click[0]();
+  await tick(5);
+  assert.equal(el.__calls.playlistsFor, 'UCAAA', 'getPlaylists harus dipanggil dengan channel tujuan');
+  assert.ok(el.upPlaylist.innerHTML.includes('Tanpa playlist'), 'opsi default harus ada');
+  assert.ok(el.upPlaylist.innerHTML.includes('Musik Malam'), 'playlist PL1 harus tampil');
+  assert.ok(el.upPlaylist.innerHTML.includes('Drive Santai'), 'playlist PL2 harus tampil');
+  assert.equal(el.upPlaylist.disabled, false, 'dropdown harus aktif kalau playlistReady true');
+  assert.equal(el.upPlaylistNote.classList.contains('hidden'), true, 'tidak boleh ada catatan scope kalau playlistReady true');
+});
+
+test('modal v2.3 playlist: pilih playlist -> biaya +50, konfirmasi + payload + sukses', async () => {
+  const fixture = {
+    channels: [{ channelId: 'UCAAA', title: 'amNGDrivi', thumbnail: '', playlistReady: true }],
+    cache: { UCAAA: { data: snapshotFixture(), isCache: true, fetchedAt: '2026-12-07T05:00:00Z' } },
+    settings: {}, quota: { limit: 10000, used: 96 }, quotaResetLabel: '', lastRefreshAt: null,
+  };
+  const el = await runRendererWithState(fixture);
+  el.btnUpload._handlers.click[0]();
+  await tick(5);
+  // Pilih PL1 -> biaya bertambah 50 unit pool untuk playlist.
+  el.upPlaylist.value = 'PL1';
+  el.upPlaylist._handlers.change[0]();
+  assert.ok(el.upCost.textContent.includes('50 unit pool untuk playlist'), 'biaya harus +50 unit pool untuk playlist');
+  assert.ok(el.upCost.textContent.includes('1 dari 100 slot upload harian'), 'biaya slot tetap 1 dari 100');
+
+  el.upTitle.value = 'Judul Tes';
+  el.upFile.files = [{ name: 'video.mp4', size: 1000, path: '/tmp/video.mp4' }];
+  el.upFile._handlers.change[0]();
+  el.upPrivacy.selectedOptions = [{ textContent: 'Unlisted (tidak publik, bisa dibuka lewat link)' }];
+  el.btnDoUpload._handlers.click[0]();
+  assert.ok(el.upConfirmText.innerHTML.includes('Playlist: Musik Malam'), 'ringkasan harus menyebut playlist yang dipilih');
+  assert.ok(el.upConfirmText.innerHTML.includes('50 unit pool (playlist)'), 'ringkasan harus menyebut +50 unit pool (playlist)');
+
+  el.btnConfirmUpload._handlers.click[0]();
+  await tick(5);
+  const p = el.__calls.uploadPayload;
+  assert.ok(p, 'uploadVideo harus dipanggil');
+  assert.equal(p.playlistId, 'PL1', 'payload harus membawa playlistId PL1');
+  assert.ok(el.upResult.innerHTML.includes('Upload berhasil!'), 'upload harus dilaporkan berhasil');
+  assert.ok(el.upResult.innerHTML.includes('masuk playlist'), 'hasil harus menyebut video masuk playlist');
+  assert.ok(el.upResult.innerHTML.includes('Musik Malam'), 'hasil harus menyebut nama playlist');
+});
+
+test('modal v2.3 playlist: insert gagal (PL2) -> sukses parsial, upload tetap berhasil', async () => {
+  const fixture = {
+    channels: [{ channelId: 'UCAAA', title: 'amNGDrivi', thumbnail: '', playlistReady: true }],
+    cache: { UCAAA: { data: snapshotFixture(), isCache: true, fetchedAt: '2026-12-07T05:00:00Z' } },
+    settings: {}, quota: { limit: 10000, used: 96 }, quotaResetLabel: '', lastRefreshAt: null,
+  };
+  const el = await runRendererWithState(fixture);
+  el.btnUpload._handlers.click[0]();
+  await tick(5);
+  el.upPlaylist.value = 'PL2';
+  el.upPlaylist._handlers.change[0]();
+  el.upTitle.value = 'Judul Tes';
+  el.upFile.files = [{ name: 'video.mp4', size: 1000, path: '/tmp/video.mp4' }];
+  el.upFile._handlers.change[0]();
+  el.upPrivacy.selectedOptions = [{ textContent: 'Unlisted (tidak publik, bisa dibuka lewat link)' }];
+  el.btnDoUpload._handlers.click[0]();
+  el.btnConfirmUpload._handlers.click[0]();
+  await tick(5);
+  assert.equal(el.__calls.uploadPayload.playlistId, 'PL2', 'payload harus membawa playlistId PL2');
+  assert.ok(el.upResult.innerHTML.includes('Upload berhasil!'), 'upload tetap dilaporkan berhasil walau playlist gagal');
+  assert.ok(el.upResult.innerHTML.includes('gagal masuk playlist: playlist tidak ditemukan'), 'pesan gagal playlist harus jelas dengan alasannya');
+  assert.ok(el.upResult.innerHTML.includes('tambah manual di YouTube Studio'), 'pesan harus mengarahkan tambah manual');
+});
+
+test('modal v2.3 playlist: tanpa playlist -> payload tanpa playlistId, tidak ada pesan playlist', async () => {
+  const fixture = {
+    channels: [{ channelId: 'UCAAA', title: 'amNGDrivi', thumbnail: '', playlistReady: true }],
+    cache: { UCAAA: { data: snapshotFixture(), isCache: true, fetchedAt: '2026-12-07T05:00:00Z' } },
+    settings: {}, quota: { limit: 10000, used: 96 }, quotaResetLabel: '', lastRefreshAt: null,
+  };
+  const el = await runRendererWithState(fixture);
+  el.btnUpload._handlers.click[0]();
+  await tick(5);
+  assert.equal(el.upPlaylist.value, '', 'default harus Tanpa playlist');
+  assert.ok(!el.upCost.textContent.includes('50 unit pool untuk playlist'), 'tanpa playlist tidak boleh ada biaya playlist');
+  el.upTitle.value = 'Judul Tes';
+  el.upFile.files = [{ name: 'video.mp4', size: 1000, path: '/tmp/video.mp4' }];
+  el.upFile._handlers.change[0]();
+  el.upPrivacy.selectedOptions = [{ textContent: 'Unlisted (tidak publik, bisa dibuka lewat link)' }];
+  el.btnDoUpload._handlers.click[0]();
+  assert.ok(!el.upConfirmText.innerHTML.includes('Playlist:'), 'ringkasan tidak boleh menyebut playlist');
+  el.btnConfirmUpload._handlers.click[0]();
+  await tick(5);
+  assert.equal(el.__calls.uploadPayload.playlistId, undefined, 'tanpa playlist, payload tidak boleh membawa playlistId');
+  assert.ok(!el.upResult.innerHTML.includes('playlist'), 'hasil tidak boleh menyebut playlist sama sekali');
+});
+
+test('modal v2.3 playlist: scope belum ada (playlistReady false) -> dropdown mati + catatan login ulang', async () => {
+  const fixture = {
+    channels: [{ channelId: 'UCAAA', title: 'amNGDrivi', thumbnail: '', playlistReady: false }],
+    cache: { UCAAA: { data: snapshotFixture(), isCache: true, fetchedAt: '2026-12-07T05:00:00Z' } },
+    settings: {}, quota: { limit: 10000, used: 96 }, quotaResetLabel: '', lastRefreshAt: null,
+  };
+  const el = await runRendererWithState(fixture);
+  el.btnUpload._handlers.click[0]();
+  await tick(5);
+  assert.equal(el.upPlaylist.disabled, true, 'dropdown harus dimatikan kalau token belum punya scope youtube');
+  assert.equal(el.upPlaylistNote.classList.contains('hidden'), false, 'catatan scope harus tampil');
+  assert.ok(el.upPlaylistNote.textContent.includes('Login Ulang'), 'catatan harus mengarahkan ke Login Ulang');
+  assert.ok(el.upPlaylistNote.textContent.includes('scope youtube'), 'catatan harus menyebut scope youtube');
 });

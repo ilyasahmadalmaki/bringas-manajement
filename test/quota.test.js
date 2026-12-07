@@ -1,15 +1,23 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { QuotaLedger, COST, DAILY_LIMIT, pacificDate } = require('../src/lib/quota');
+const { QuotaLedger, UploadBucket, COST, DAILY_LIMIT, UPLOAD_DAILY_LIMIT, SEARCH_DAILY_LIMIT, pacificDate } = require('../src/lib/quota');
 
-test('limit default 10000, cost map benar', () => {
+test('limit default 10000, cost map benar (model 3 bucket 2026)', () => {
   assert.equal(DAILY_LIMIT, 10000);
   assert.equal(COST['channels.list'], 1);
   assert.equal(COST['playlistItems.list'], 1);
   assert.equal(COST['videos.list'], 1);
   assert.equal(COST.analytics, 0);
-  assert.equal(COST['search.list'], 100);
+  // videos.insert & search.list: 1 unit dari bucket MASING-MASING (100/hari),
+  // bukan dari pool 10.000 (aturan Google 1 Jun 2026).
+  assert.equal(COST['videos.insert'], 1);
+  assert.equal(COST['thumbnails.set'], 50);
+  assert.equal(COST['playlists.list'], 1);
+  assert.equal(COST['playlistItems.insert'], 50);
+  assert.equal(COST['search.list'], 1);
+  assert.equal(UPLOAD_DAILY_LIMIT, 100);
+  assert.equal(SEARCH_DAILY_LIMIT, 100);
 });
 
 test('canSpend/record/remaining: blokir kalau would-exceed', () => {
@@ -46,4 +54,33 @@ test('fromJSON/toJSON: restore state hari yang sama, reset kalau beda hari', () 
   assert.equal(q.spent, 42);
   const old = QuotaLedger.fromJSON({ date: '2000-01-01', used: 9999, limit: 10000 });
   assert.equal(old.spent, 0, 'hari beda -> kuota reset');
+});
+
+// ---- UploadBucket (v2.3: bucket Video Uploads 100/hari, terpisah dari pool) ----
+test('UploadBucket: record naik +1, guard di 100, reset ganti hari Pacific', () => {
+  const today = pacificDate(new Date());
+  const b = new UploadBucket(100, { date: today, count: 99, limit: 100 });
+  assert.equal(b.used, 99);
+  assert.equal(b.remaining, 1);
+  assert.ok(b.canUpload());
+  assert.ok(b.recordUpload());
+  assert.equal(b.used, 100);
+  assert.equal(b.remaining, 0);
+  assert.ok(!b.canUpload(), 'bucket penuh -> tidak boleh upload');
+  assert.ok(!b.recordUpload(), 'record ke-101 harus gagal tanpa mencatat');
+  assert.equal(b.used, 100);
+  // Hari beda -> reset.
+  const old = new UploadBucket(100, { date: '2000-01-01', count: 100, limit: 100 });
+  assert.equal(old.used, 0, 'hari beda -> slot upload reset');
+  assert.ok(old.canUpload());
+});
+
+test('UploadBucket: toJSON/fromJSON round-trip + resetLabel WIB', () => {
+  const today = pacificDate(new Date());
+  const b = new UploadBucket(100, { date: today, count: 5, limit: 100 });
+  const restored = UploadBucket.fromJSON(b.toJSON());
+  assert.equal(restored.used, 5);
+  assert.equal(restored.limit, 100);
+  assert.match(b.resetLabel, /WIB/);
+  assert.match(b.resetLabel, /Pacific/);
 });

@@ -23,8 +23,9 @@ function defaultData() {
     settings: { ...DEFAULT_SETTINGS },
     channels: [],
     cache: {},
-    history: {}, // {channelId: [{date, subs, watch28, watch365}]} — 1 titik/hari, maks 90 hari
+    history: {}, // {channelId: [{date, subs, watch28, watch365, viewCount}]} — 1 titik/hari, maks 90 hari
     quota: null,
+    uploads: null, // state UploadBucket {date, count, limit} — bucket upload 100/hari
   };
 }
 
@@ -170,7 +171,7 @@ class ChannelStore {
   }
 
   // ---- Histori tren (1 titik/hari, maks 90 hari) ----
-  /** @param {string} channelId @param {{date:string,subs:number,watch28:number,watch365:number}} point */
+  /** @param {string} channelId @param {{date:string,subs:number,watch28:number,watch365:number,viewCount?:number}} point */
   recordHistory(channelId, point) {
     if (!channelId || !point) return false;
     const current = Array.isArray(this.data.history[channelId]) ? this.data.history[channelId] : [];
@@ -199,6 +200,16 @@ class ChannelStore {
 
   saveQuotaState(state) {
     this.data.quota = state;
+    this.save();
+  }
+
+  // ---- Bucket upload (state UploadBucket, 100/hari, reset ikut Pacific) ----
+  getUploadState() {
+    return this.data.uploads || null;
+  }
+
+  saveUploadState(state) {
+    this.data.uploads = state;
     this.save();
   }
 }

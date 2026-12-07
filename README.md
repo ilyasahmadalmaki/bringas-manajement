@@ -9,8 +9,13 @@ perubahan apa pun di channel Anda. Maksimal **10 channel**.
   (`../files/bringas-manajement-reader-design-v1.md`).
 - **Stack:** Electron 30 (Windows / Mac / Linux, fokus utama Windows).
 - **Cloud project:** 1 saja. Tanpa auto-create / clone project.
-- **Kuota:** 10.000 unit/hari per project, reset tengah malam Pacific =
-  **15:00 WIB saat PST, 14:00 WIB saat PDT**.
+- **Kuota (aturan Google 2026 — 3 bucket terpisah):** **100 upload/hari**
+  (bucket Video Uploads, 1 slot per `videos.insert`), **100 search/hari**
+  (bucket Search Queries — app ini TIDAK memakai search), dan **10.000
+  unit/hari** pool umum untuk semua endpoint lain (baca data, thumbnail 50
+  unit, playlist, dll). Semua reset tengah malam Pacific =
+  **15:00 WIB saat PST, 14:00 WIB saat PDT**. Aturan lama (upload makan
+  pool) sudah kedaluwarsa sejak Des 2025 / Jun 2026.
 
 > **Jangan masukkan secret/password apa pun ke file ini, ke chat, atau ke
 > repositori.** Client Secret hanya dimasukkan lewat kolom Settings di dalam
@@ -148,11 +153,11 @@ Tidak ada scope `youtube.upload` di v1 — reader tidak butuh izin upload.
 
 ### Upload video (v2.2)
 
-Tombol **⬆ Upload Video** mengunggah video langsung ke channel yang dipilih (judul, deskripsi, privasi Publik/Unlisted/Private/Terjadwal + tanggal-jam publish, dengan konfirmasi eksplisit dan progress). Scope baru: `https://www.googleapis.com/auth/youtube.upload`. **Token lama tidak punya scope ini** — tiap channel yang ditambahkan sebelum v2.2 harus **login ulang sekali** (tombol "Login Ulang" di form upload, atau Tambah Channel lagi dengan akun pemilik channel itu); token baru otomatis membawa scope upload. Biaya: **~1.600 unit kuota per upload** (ditampilkan di form sebelum upload; upload ditolak kalau sisa kuota tidak cukup). `youtube.upload` adalah scope sensitif: di status **Testing** upload jalan untuk Test users; untuk pemakaian publik perlu verifikasi Google.
+Tombol **⬆ Upload Video** mengunggah video langsung ke channel yang dipilih (judul, deskripsi, privasi Publik/Unlisted/Private/Terjadwal + tanggal-jam publish, dengan konfirmasi eksplisit dan progress). Scope baru: `https://www.googleapis.com/auth/youtube.upload`. **Token lama tidak punya scope ini** — tiap channel yang ditambahkan sebelum v2.2 harus **login ulang sekali** (tombol "Login Ulang" di form upload, atau Tambah Channel lagi dengan akun pemilik channel itu); token baru otomatis membawa scope upload. Biaya: **1 slot dari 100 slot upload harian** (bukan dari pool 10.000 — upload ditolak kalau slot hari ini habis). `youtube.upload` adalah scope sensitif: di status **Testing** upload jalan untuk Test users; untuk pemakaian publik perlu verifikasi Google.
 
 ### Upload video — field lengkap (v2.2.2)
 
-Form upload sekarang membawa metadata lengkap: **thumbnail custom** (JPG/PNG, maks 50 MB, rekomendasi 3840×2160 4K 16:9 — aturan YouTube 2026; dipasang via `thumbnails.set` setelah video ter-upload, +50 unit; kalau thumbnail gagal, video tetap ter-upload dan app melaporkannya sebagai sukses parsial, bukan upload gagal), **tag** (pisah koma, total maks 500 karakter — kelebihan dipotong dengan pemberitahuan), **kategori** (dropdown 15 kategori standar, default Music), **bahasa video & audio** (id/en, default id), **konten AI/altered** (checkbox → `status.containsSyntheticMedia` — DIDUKUNG `videos.insert` sejak 30 Okt 2024 menurut Revision History YouTube Data API v3), **dibuat untuk anak-anak** (default bukan; kalau ya, komentar/notifikasi dibatasi YouTube), **lisensi** (YouTube standar / Creative Commons), **izinkan embed** dan **statistik publik terlihat** (default ON). Biaya: **~1.600 unit video + 50 unit kalau pakai thumbnail** (ditampilkan di form sebelum upload; upload ditolak kalau sisa kuota tidak cukup).
+Form upload sekarang membawa metadata lengkap: **thumbnail custom** (JPG/PNG, maks 50 MB, rekomendasi 3840×2160 4K 16:9 — aturan YouTube 2026; dipasang via `thumbnails.set` setelah video ter-upload, +50 unit; kalau thumbnail gagal, video tetap ter-upload dan app melaporkannya sebagai sukses parsial, bukan upload gagal), **tag** (pisah koma, total maks 500 karakter — kelebihan dipotong dengan pemberitahuan), **kategori** (dropdown 15 kategori standar, default Music), **bahasa video & audio** (id/en, default id), **konten AI/altered** (checkbox → `status.containsSyntheticMedia` — DIDUKUNG `videos.insert` sejak 30 Okt 2024 menurut Revision History YouTube Data API v3), **dibuat untuk anak-anak** (default bukan; kalau ya, komentar/notifikasi dibatasi YouTube), **lisensi** (YouTube standar / Creative Commons), **izinkan embed** dan **statistik publik terlihat** (default ON). Biaya: **1 slot upload + 50 unit pool kalau pakai thumbnail + 50 unit pool kalau pilih playlist** (ditampilkan di form sebelum upload; upload ditolak kalau slot hari ini habis atau pool tidak cukup untuk thumbnail/playlist).
 
 ---
 
@@ -273,14 +278,18 @@ Label-label ini sengaja dibuat eksplisit — jangan abaikan:
 - **`Monet (perkiraan)`**: kolom ini perkiraan + toggle manual. Jangan
   dibaca sebagai status resmi YouTube.
 
-### Perkiraan biaya refresh (supaya tidak kaget)
+### Playlist di form upload (v2.3)
+
+Form upload punya dropdown **Playlist** berisi playlist milik channel tujuan (diambil tiap ganti channel, 1 unit per muat). Pilih playlist → video otomatis dimasukkan ke playlist itu setelah ter-upload (**+50 unit pool**). Kalau gagal masuk playlist (mis. playlist dihapus / izin kurang), upload tetap dianggap berhasil dan app menampilkan pesan jelas — tambah manual di YouTube Studio.
+
+**Scope playlist — baca ini:** `playlistItems.insert` **TIDAK bisa** pakai scope `youtube.upload` (dokumen resmi YouTube: butuh `youtube` / `youtube.force-ssl` / `youtubepartner`). Karena itu app meminta scope **`https://www.googleapis.com/auth/youtube`** sejak v2.3. **Token lama (dibuat sebelum v2.3) tidak punya scope ini** — dropdown playlist akan terkunci dengan catatan "Playlist belum aktif" sampai channel itu **login ulang sekali** (tombol "Login Ulang" di form upload, login dengan akun Google pemilik channel). Login ulang sekali mengaktifkan upload + playlist sekaligus; channel baru otomatis sudah punya keduanya.
 
 Dengan asumsi tiap channel rata-rata 100 video dan draft dihitung penuh
 (1 unit playlist + 1 unit batch status per 50 video):
 
-- 1 channel ≈ **6 unit** Data API per refresh full.
-- 10 channel ≈ **±60 unit** per refresh full.
-- Auto-refresh 10 menit selama 12 jam ≈ **±4.320 unit/hari**.
+- 1 channel ≈ **7 unit** Data API per refresh full.
+- 10 channel ≈ **±70 unit** per refresh full.
+- Auto-refresh 10 menit selama 12 jam ≈ **±5.040 unit/hari**.
 
 Bila channel Anda rata-rata 1.000 video, matikan hitung draft per channel
 atau naikkan interval auto-refresh — kalau tidak, jatah bisa tembus.
@@ -293,8 +302,12 @@ Hitungan lengkap + asumsi ada di dokumen desain §5.
 | `channels.list` | 1 unit |
 | `playlistItems.list` | 1 unit |
 | `videos.list` | 1 unit |
+| `videos.insert` (upload) | 1 slot dari bucket 100/hari (BUKAN pool) |
+| `thumbnails.set` | 50 unit (pool) |
+| `playlists.list` | 1 unit (pool) |
+| `playlistItems.insert` | 50 unit (pool) |
 | YouTube Analytics `reports.query` | 0 unit (kuota terpisah) |
-| `search.list` | 100 unit — **DILARANG dipakai** |
+| `search.list` | 1 slot dari bucket 100/hari — **DILARANG dipakai** |
 
 Draft dihitung dari uploads playlist + `videos.list` per batch 50 ID,
 jauh lebih murah daripada `search.list`. Refresh massal diblokir kalau
@@ -313,6 +326,13 @@ kuota hari ini tidak cukup.
   Jangan membuat project baru untuk mengakali kuota (dilarang — lihat
   desain §2). Untuk menghemat: matikan hitung draft per channel besar,
   naikkan interval auto-refresh, atau refresh 1 channel saja, bukan semua.
+
+### "Slot upload hari ini habis (100/100)"
+
+- **Artinya:** bucket Video Uploads (100 `videos.insert`/hari) sudah penuh.
+  Ini TERPISAH dari pool 10.000 unit — pool Anda bisa jadi masih longgar.
+- **Yang Anda lakukan:** tunggu reset **15:00 WIB (PST) / 14:00 WIB (PDT)**.
+  Cek pemakaian di header app ("Upload Hari Ini: X/100").
 
 ### Token expired / login diminta ulang / `invalid_grant`
 

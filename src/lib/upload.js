@@ -12,8 +12,8 @@
 const fs = require('fs');
 const path = require('path');
 
-const UPLOAD_COST = 1600; // unit kuota videos.insert
-const THUMBNAIL_COST = 50; // unit kuota thumbnails.set
+const THUMBNAIL_COST = 50; // unit kuota thumbnails.set (dari pool umum 10.000)
+const PLAYLIST_COST = 50; // unit kuota playlistItems.insert (dari pool umum 10.000)
 const UPLOAD_INIT_URL = 'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status';
 const THUMBNAIL_SET_URL = 'https://www.googleapis.com/upload/youtube/v3/thumbnails/set';
 const THUMBNAIL_MAX_BYTES = 50 * 1024 * 1024; // 50 MB — aturan YouTube 2026 (desktop); aturan lama 2 MB sudah tidak berlaku.
@@ -61,9 +61,18 @@ const YOUTUBE_CATEGORIES = Object.freeze([
 const VALID_LICENSES = ['youtube', 'creativeCommon'];
 const VALID_LANGUAGES = ['id', 'en'];
 
-/** Total biaya kuota upload: 1.600 video + 50 kalau ada thumbnail. */
-function uploadTotalCost(hasThumbnail) {
-  return UPLOAD_COST + (hasThumbnail ? THUMBNAIL_COST : 0);
+/**
+ * Biaya POOL (10.000 unit) untuk satu upload: videos.insert sendiri TIDAK
+ * makan pool — sejak 1 Jun 2026 ia punya bucket sendiri (100/hari, 1 slot
+ * per upload). Yang makan pool hanya thumbnail (50 unit, kalau dilampirkan)
+ * dan playlist (50 unit, kalau dipilih). Slot upload dihitung terpisah
+ * oleh UploadBucket (src/lib/quota.js).
+ * @param {boolean} hasThumbnail
+ * @param {boolean} [hasPlaylist]
+ * @returns {number} unit pool yang dipakai (0, 50, atau 100).
+ */
+function uploadPoolCost(hasThumbnail, hasPlaylist) {
+  return (hasThumbnail ? THUMBNAIL_COST : 0) + (hasPlaylist ? PLAYLIST_COST : 0);
 }
 
 const VALID_PRIVACY = ['public', 'unlisted', 'private', 'scheduled'];
@@ -436,4 +445,4 @@ async function uploadThumbnail({ accessToken, videoId, filePath, fileSize, fetch
   throw new Error('Gagal pasang thumbnail: percobaan ulang habis.');
 }
 
-module.exports = { UPLOAD_COST, THUMBNAIL_COST, THUMBNAIL_MAX_BYTES, TAG_MAX_TOTAL_CHARS, UPLOAD_INIT_URL, THUMBNAIL_SET_URL, YOUTUBE_CATEGORIES, uploadTotalCost, parseTags, normalizeTags, thumbnailMimeForFile, validateThumbnailFile, validateThumbnailDims, validateUploadForm, buildUploadMetadata, isScopeError, uploadVideo, uploadThumbnail };
+module.exports = { THUMBNAIL_COST, PLAYLIST_COST, THUMBNAIL_MAX_BYTES, TAG_MAX_TOTAL_CHARS, UPLOAD_INIT_URL, THUMBNAIL_SET_URL, YOUTUBE_CATEGORIES, uploadPoolCost, parseTags, normalizeTags, thumbnailMimeForFile, validateThumbnailFile, validateThumbnailDims, validateUploadForm, buildUploadMetadata, isScopeError, uploadVideo, uploadThumbnail };

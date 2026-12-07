@@ -36,7 +36,7 @@ function dateRange(days, now = new Date()) {
   return { startDate: toYMD(start), endDate: toYMD(end) };
 }
 
-async function analyticsQuery({ channelId, accessToken, metrics, startDate, endDate, fetchFn }) {
+async function analyticsQuery({ channelId, accessToken, metrics, dimensions, startDate, endDate, fetchFn }) {
   const doFetch = fetchFn || defaultFetch();
   const qs = new URLSearchParams({
     ids: `channel==${channelId}`,
@@ -44,6 +44,7 @@ async function analyticsQuery({ channelId, accessToken, metrics, startDate, endD
     endDate,
     metrics,
   });
+  if (dimensions) qs.set('dimensions', dimensions);
   const res = await doFetch(`${ANALYTICS_API}?${qs.toString()}`, {
     headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
   });
@@ -84,6 +85,26 @@ async function queryWatchTime365(channelId, accessToken, fetchFn) {
 }
 
 /**
+ * Views per hari untuk N hari terakhir (dimensions=day, metrics=views).
+ * JUJUR: ini BUKAN realtime 48 jam ala Studio — data Analytics baru settle
+ * 2–3 hari kemudian, jadi hari-hari terakhir bisa kosong / belum final.
+ * Rentang mengikuti dateRange: endDate = kemarin.
+ * @returns {Promise<{days:Array<{date:string,views:number}>, startDate:string, endDate:string}>}
+ */
+async function queryViewsByDay(channelId, accessToken, days = 7, fetchFn) {
+  const { startDate, endDate } = dateRange(days);
+  const body = await analyticsQuery({
+    channelId, accessToken, metrics: 'views', dimensions: 'day', startDate, endDate, fetchFn,
+  });
+  const rows = (body && body.rows) || [];
+  const daysOut = rows.map((r) => ({
+    date: String(r[0] || ''),
+    views: Number(r[1]) || 0,
+  })).filter((d) => d.date);
+  return { days: daysOut, startDate, endDate };
+}
+
+/**
  * Revenue estimasi (opsional, butuh scope yt-analytics-monetary.readonly).
  * Return null kalau API menolak (belum monet / scope tidak diizinkan).
  */
@@ -104,6 +125,7 @@ module.exports = {
   queryWatchTime,
   queryWatchTime28,
   queryWatchTime365,
+  queryViewsByDay,
   queryRevenue,
   dateRange,
   ANALYTICS_API,

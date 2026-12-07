@@ -1,6 +1,6 @@
 'use strict';
 /**
- * main.js — BRINGAS MANAJEMENT v1.1 — baca + upload / jadwal.
+ * main.js — BRINGAS MANAJEMENT v1.2.0 — baca + upload / jadwal.
  * Electron main process: window, menu, IPC, OAuth loopback, refresh, upload.
  * Tanpa live / translate / AdSense. 1 project saja.
  */
@@ -12,11 +12,11 @@ const path = require('path');
 
 const { ChannelStore } = require('./src/lib/store');
 const { TokenStore } = require('./src/lib/tokenStore');
-const { QuotaLedger, COST } = require('./src/lib/quota');
-const { getChannel, getLatestPublicVideo, getRecentVideos, getDraftCount } = require('./src/lib/youtube');
-const { queryWatchTime28, queryWatchTime365, queryRevenue } = require('./src/lib/analytics');
-const { yppProgress, yppDisplayLabel, rotationFlags, trendDelta } = require('./src/lib/ypp');
-const { validateUploadForm, buildUploadMetadata, isScopeError, uploadVideo, uploadThumbnail, validateThumbnailFile, normalizeTags, uploadTotalCost, UPLOAD_COST, THUMBNAIL_COST } = require('./src/lib/upload');
+const { QuotaLedger, UploadBucket, UPLOAD_DAILY_LIMIT, COST } = require('./src/lib/quota');
+const { getChannel, getLatestPublicVideo, getRecentVideos, getDraftCount, getVideoStatistics, getPlaylists, addVideoToPlaylist } = require('./src/lib/youtube');
+const { queryWatchTime28, queryWatchTime365, queryViewsByDay, queryRevenue } = require('./src/lib/analytics');
+const { yppProgress, yppDisplayLabel, rotationFlags, trendDelta, viewsDelta } = require('./src/lib/ypp');
+const { validateUploadForm, buildUploadMetadata, isScopeError, uploadVideo, uploadThumbnail, validateThumbnailFile, normalizeTags, uploadPoolCost, THUMBNAIL_COST, PLAYLIST_COST } = require('./src/lib/upload');
 const { buildAuthUrl, exchangeCode, refreshAccessToken } = require('./src/lib/oauth');
 
 const DRAFT_MAX_PAGES = 20; // <=1000 video saat hitung draft
@@ -24,7 +24,8 @@ const DRAFT_MAX_PAGES = 20; // <=1000 video saat hitung draft
 let mainWindow = null;
 let store = null;      // ChannelStore
 let tokenStore = null; // TokenStore (terenkripsi)
-let quota = null;      // QuotaLedger
+let quota = null;      // QuotaLedger (pool 10.000 unit)
+let uploadBucket = null; // UploadBucket (100 videos.insert/hari, bucket sendiri)
 let lastRefreshAt = null;
 let refreshTimer = null;
 
@@ -37,10 +38,25 @@ function initStores() {
   store = new ChannelStore(path.join(dir, 'bringas-manajement.json'));
   tokenStore = new TokenStore(dir);
   quota = QuotaLedger.fromJSON(store.getQuotaState());
+  uploadBucket = UploadBucket.fromJSON(store.getUploadState());
 }
 
 function saveQuota() {
   if (store && quota) store.saveQuotaState(quota.toJSON());
+}
+
+function saveUploads() {
+  if (store && uploadBucket) store.saveUploadState(uploadBucket.toJSON());
+}
+
+/** Ringkasan slot upload hari ini untuk UI (header + form upload). */
+function uploadsTodaySummary() {
+  return {
+    used: uploadBucket.used,
+    limit: UPLOAD_DAILY_LIMIT,
+    remaining: uploadBucket.remaining,
+    date: uploadBucket.date,
+  };
 }
 
 /** Access token segar dari refresh token channel. */
@@ -70,8 +86,8 @@ async function refreshOneChannel(channelId) {
   const accessToken = await getAccessToken(channelId);
 
   // Estimasi biaya minimal per channel: channels 1 + latest 1 + recent 1 +
-  // draft (pages + batches) — pakai angka aman 8 unit untuk gate awal.
-  const ESTIMATED_PER_CHANNEL = 8;
+  // statistik video 1 + draft (pages + batches) — pakai angka aman 9 unit untuk gate awal.
+  const ESTIMATED_PER_CHANNEL = 9;
   if (!quota.canSpend(ESTIMATED_PER_CHANNEL)) {
     throw new Error(`Kuota Data API habis (sisa ${quota.remaining}). ${quota.resetLabel}.`);
   }
@@ -99,11 +115,47 @@ async function refreshOneChannel(channelId) {
   const recent = await getRecentVideos(info.uploadsPlaylistId, accessToken, 20);
   spend(COST['playlistItems.list']);
 
-  // 5) Analytics — cost 0 (kuota terpisah). Gagal -> 0 jam, jangan gagalkan refresh.
+  // 4b) Statistik views per video terbaru (Top Video di detail view) — cost 1
+  // per batch 50 id (di sini <= 20 id = 1 panggilan). Gagal -> topVideos kosong,
+  // jangan gagalkan refresh.
+  let topVideos = [];
+  try {
+    const stats = await getVideoStatistics(recent.map((v) => v.videoId), accessToken);
+    spend(COST['videos.list']);
+    const byId = new Map(stats.map((s) => [s.videoId, s.viewCount]));
+    const prevTop = (() => {
+      const old = store.getCache(channelId);
+      const arr = old && old.data && Array.isArray(old.data.topVideos) ? old.data.topVideos : [];
+      return new Map(arr.map((t) => [t.videoId, t.viewCount]));
+    })();
+    topVideos = recent
+      .map((v) => {
+        const vc = byId.has(v.videoId) ? byId.get(v.videoId) : 0;
+        const prev = prevTop.has(v.videoId) ? prevTop.get(v.videoId) : null;
+        return {
+          videoId: v.videoId,
+          title: v.title,
+          publishedAt: v.publishedAt,
+          viewCount: vc,
+          viewsDelta: prev === null ? null : vc - prev,
+        };
+      })
+      .sort((a, b) => b.viewCount - a.viewCount)
+      .slice(0, 5);
+  } catch (e) {
+    topVideos = [];
+  }
+
+  // 5) Analytics — cost 0 di ledger pool (kuota terpisah). Gagal -> 0 jam, jangan gagalkan refresh.
+  // analyticsCallsThisRefresh menghitung panggilan Analytics yang benar-benar
+  // dikirim (watch 2 + revenue 1 + views7d 1 = maks 4) — kuota terpisah, tapi
+  // jangan disembunyikan biayanya.
+  let analyticsCalls = 0;
   let watch28 = { minutes: 0, hours: 0, startDate: '', endDate: '' };
   let watch365 = { minutes: 0, hours: 0, startDate: '', endDate: '' };
   let analyticsError = '';
   try {
+    analyticsCalls += 2;
     [watch28, watch365] = await Promise.all([
       queryWatchTime28(channelId, accessToken),
       queryWatchTime365(channelId, accessToken),
@@ -112,7 +164,20 @@ async function refreshOneChannel(channelId) {
     analyticsError = e.message || String(e);
   }
 
+  // 5b) Views per hari 7 hari terakhir — JUJUR: bukan realtime 48 jam Studio.
+  // Data Analytics baru settle 2-3 hari kemudian; hari terakhir bisa kosong.
+  // Gagal -> views7dError, jangan gagalkan refresh.
+  let views7d = { days: [], startDate: '', endDate: '' };
+  let views7dError = '';
+  try {
+    analyticsCalls += 1;
+    views7d = await queryViewsByDay(channelId, accessToken, 7);
+  } catch (e) {
+    views7dError = e.message || String(e);
+  }
+
   // 6) Revenue (opsional) — gagal -> null, bukan error.
+  analyticsCalls += 1;
   const revenue28 = await queryRevenue(channelId, accessToken, 28);
 
   // 7) Pelacak syarat monetisasi YPP (ganti estimasi licensedContent v2.1).
@@ -136,6 +201,10 @@ async function refreshOneChannel(channelId) {
     latestPublic: latest,
     drafts,
     recent: recent.slice(0, 5),
+    topVideos,
+    views7d,
+    views7dError,
+    analyticsCallsThisRefresh: analyticsCalls,
     watch28,
     watch365,
     analyticsEndDate: watch28.endDate || watch365.endDate || '',
@@ -158,12 +227,14 @@ async function refreshOneChannel(channelId) {
   store.updateChannel(channelId, { title: info.title, thumbnail: info.thumbnail });
   store.setCache(channelId, snapshot);
   // Histori tren: hanya kalau Analytics berhasil (jam 0 saat gagal = data palsu).
+  // viewCount ikut tercatat di titik yang sama (untuk delta views di kartu).
   if (!analyticsError) {
     store.recordHistory(channelId, {
       date: snapshot.fetchedAt,
       subs: info.subscriberCount,
       watch28: watch28.hours,
       watch365: watch365.hours,
+      viewCount: info.viewCount,
     });
   }
   saveQuota();
@@ -174,7 +245,7 @@ async function refreshOneChannel(channelId) {
 async function refreshAllChannels() {
   const channels = store.getChannels();
   if (channels.length === 0) return { results: [], errors: [], quota: quota.toJSON() };
-  const estimated = channels.length * 8;
+  const estimated = channels.length * 9;
   if (!quota.canSpend(estimated)) {
     throw new Error(
       `Refresh massal diblokir: butuh ~${estimated} unit, sisa kuota ${quota.remaining}. ${quota.resetLabel}. ` +
@@ -254,8 +325,9 @@ function startOAuthFlow() {
           return;
         }
         tokenStore.save(info.id, tokens.refresh_token);
-        // Token baru membawa semua scope (termasuk youtube.upload v2.2).
-        store.updateChannel(info.id, { uploadReady: true });
+        // Token baru membawa semua scope (termasuk youtube.upload v2.2 dan
+        // youtube v2.3 untuk playlist).
+        store.updateChannel(info.id, { uploadReady: true, playlistReady: true });
         // Refresh awal supaya tabel langsung terisi.
         let snapshot = null;
         try { snapshot = await refreshOneChannel(info.id); } catch (e) { snapshot = { error: e.message }; }
@@ -319,8 +391,8 @@ function buildMenu() {
       submenu: [
         { label: 'Tentang BRINGAS MANAJEMENT', click: () => dialog.showMessageBox(mainWindow, {
           type: 'info',
-          title: 'BRINGAS MANAJEMENT v1.1.2',
-          message: 'BRINGAS MANAJEMENT v1.1.2 — baca + upload / jadwal.\n\nBaca banyak channel YouTube sekaligus, upload & jadwalkan video dari aplikasi.\nMonet di aplikasi ini hanya pelacak syarat angka YPP; status resmi ada di YouTube Studio > Earn.',
+          title: 'BRINGAS MANAJEMENT v1.2.0',
+          message: 'BRINGAS MANAJEMENT v1.2.0 — baca + upload / jadwal.\n\nBaca banyak channel YouTube sekaligus, upload & jadwalkan video dari aplikasi.\nMonet di aplikasi ini hanya pelacak syarat angka YPP; status resmi ada di YouTube Studio > Earn.',
         }) },
       ],
     },
@@ -356,7 +428,8 @@ function registerIpc() {
     }));
     const trends = {};
     for (const ch of channels) {
-      trends[ch.channelId] = trendDelta(history[ch.channelId] || []);
+      const h = history[ch.channelId] || [];
+      trends[ch.channelId] = { ...trendDelta(h), views: viewsDelta(h) };
     }
     return {
       channels,
@@ -366,6 +439,7 @@ function registerIpc() {
       trends,
       settings: { ...store.getSettings(), clientSecret: store.getSettings().clientSecret ? '••••••••' : '' },
       quota: quota.toJSON(),
+      uploadsToday: uploadsTodaySummary(),
       quotaResetLabel: quota.resetLabel,
       lastRefreshAt,
     };
@@ -397,12 +471,24 @@ function registerIpc() {
     return { ...out, matched };
   });
 
+  // Daftar playlist milik channel tujuan (dropdown form upload, v2.3).
+  // playlists.list part=snippet, max 50 — cost 1 unit pool per panggilan.
+  ipcMain.handle('bringas:getPlaylists', async (_e, channelId) => {
+    const ch = store.getChannel(channelId);
+    if (!ch) throw new Error('Channel tidak ditemukan.');
+    const accessToken = await getAccessToken(channelId);
+    const playlists = await getPlaylists(channelId, accessToken);
+    quota.record(COST['playlists.list']);
+    saveQuota();
+    return { playlists, quota: quota.toJSON() };
+  });
+
   // Upload video ke channel yang dipilih (v2.2 + v2.2.2: metadata lengkap + thumbnail).
   // Hanya jalan atas perintah eksplisit user.
   ipcMain.handle('bringas:uploadVideo', async (_e, payload) => {
     const { channelId, filePath, fileName, title, description, privacyStatus, publishAt,
       tags, categoryId, madeForKids, containsSyntheticMedia, defaultLanguage, defaultAudioLanguage,
-      license, embeddable, publicStatsViewable, thumbnailPath } = payload || {};
+      license, embeddable, publicStatsViewable, thumbnailPath, playlistId } = payload || {};
     const ch = store.getChannel(channelId);
     if (!ch) throw new Error('Channel tidak ditemukan.');
     const fs = require('fs');
@@ -432,9 +518,18 @@ function registerIpc() {
       defaultLanguage, defaultAudioLanguage, license, embeddable, publicStatsViewable,
     });
     if (!check.ok) throw new Error(check.errors.join(' '));
-    const totalCost = uploadTotalCost(Boolean(thumbnailPath));
-    if (!quota.canSpend(totalCost)) {
-      throw new Error(`Kuota tidak cukup untuk upload (butuh ~${totalCost.toLocaleString('id-ID')} unit, sisa ${quota.remaining}). ${quota.resetLabel}.`);
+    // Kuota upload 2026 (3 bucket): videos.insert = 1 slot dari bucket 100/hari,
+    // BUKAN dari pool 10.000. Yang makan pool hanya thumbnail (50 unit) dan
+    // playlist (50 unit, kalau dipilih).
+    if (!uploadBucket.canUpload()) {
+      throw new Error(`Slot upload hari ini habis (${uploadBucket.used}/${UPLOAD_DAILY_LIMIT}). ${uploadBucket.resetLabel}.`);
+    }
+    const poolCost = uploadPoolCost(Boolean(thumbnailPath), Boolean(playlistId));
+    if (poolCost > 0 && !quota.canSpend(poolCost)) {
+      throw new Error(`Kuota pool tidak cukup (butuh ${poolCost} unit untuk ${[
+        thumbnailPath ? 'thumbnail (50)' : null,
+        playlistId ? 'playlist (50)' : null,
+      ].filter(Boolean).join(' + ')}, sisa ${quota.remaining}). ${quota.resetLabel}.`);
     }
     const accessToken = await getAccessToken(channelId);
     const metadata = buildUploadMetadata({
@@ -460,8 +555,10 @@ function registerIpc() {
       }
       throw e;
     }
-    // Sukses: catat kuota video (hanya kalau video benar-benar ter-upload).
-    quota.record(UPLOAD_COST);
+    // Sukses: catat 1 slot upload di bucket 100/hari (termasuk sukses parsial
+    // thumbnail-gagal — videonya tetap ter-upload). Pool TIDAK berkurang.
+    uploadBucket.recordUpload();
+    saveUploads();
     // Thumbnail: SETELAH video sukses. Gagal thumbnail = sukses parsial,
     // video tetap ter-upload (jangan laporkan upload gagal).
     let thumbnailOk = null;
@@ -477,9 +574,36 @@ function registerIpc() {
       }
     }
     saveQuota();
+    // Playlist: SETELAH video sukses. Gagal masuk playlist = sukses parsial,
+    // video tetap ter-upload (jangan laporkan upload gagal) — sama seperti thumbnail.
+    // SCOPE: playlistItems.insert butuh scope youtube (youtube.upload TIDAK cukup);
+    // 403 scope -> tandai playlistReady false + pesan login ulang yang jelas.
+    let playlistOk = null;
+    let playlistError = null;
+    if (playlistId) {
+      if (ch.playlistReady === false) {
+        playlistOk = false;
+        playlistError = 'Login ulang diperlukan untuk mengaktifkan playlist (token channel ini belum punya scope youtube). Klik "Login Ulang" lalu coba upload lagi.';
+      } else {
+        try {
+          await addVideoToPlaylist(playlistId, result.videoId, accessToken);
+          quota.record(PLAYLIST_COST);
+          playlistOk = true;
+        } catch (e) {
+          playlistOk = false;
+          if (isScopeError(e)) {
+            store.updateChannel(channelId, { playlistReady: false });
+            playlistError = 'Login ulang diperlukan untuk mengaktifkan playlist (token channel ini belum punya scope youtube). Klik "Login Ulang" lalu coba upload lagi.';
+          } else {
+            playlistError = e.message || String(e);
+          }
+        }
+      }
+    }
+    saveQuota();
     let snapshot = null;
     try { snapshot = await refreshOneChannel(channelId); } catch (e) { snapshot = { error: e.message }; }
-    return { videoId: result.videoId, url: result.url, fileName: fileName || '', quota: quota.toJSON(), snapshot, thumbnailOk, thumbnailError };
+    return { videoId: result.videoId, url: result.url, fileName: fileName || '', quota: quota.toJSON(), uploadsToday: uploadsTodaySummary(), snapshot, thumbnailOk, thumbnailError, playlistOk, playlistError };
   });
 
   ipcMain.handle('bringas:setManualMonet', async (_e, channelId, value) => {

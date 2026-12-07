@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { queryWatchTime, queryWatchTime28, queryWatchTime365, queryRevenue, dateRange } = require('../src/lib/analytics');
+const { queryWatchTime, queryWatchTime28, queryWatchTime365, queryViewsByDay, queryRevenue, dateRange } = require('../src/lib/analytics');
 
 test('dateRange: endDate kemarin, startDate = end - (days-1)', () => {
   const now = new Date('2026-12-06T12:00:00Z');
@@ -54,4 +54,32 @@ test('queryRevenue: gagal (scope ditolak) -> null, bukan throw', async () => {
 test('queryRevenue: revenue > 0 terbaca', async () => {
   const fetchFn = async () => ({ ok: true, status: 200, json: async () => ({ rows: [[12.5]] }) });
   assert.equal(await queryRevenue('UC123', 'tok', 28, fetchFn), 12.5);
+});
+
+// ---- queryViewsByDay (v2.3: views 7 hari terakhir, dimensions=day) ----
+
+test('queryViewsByDay: dimensions=day + metrics=views, rows jadi daftar hari', async () => {
+  let seenUrl = '';
+  const fetchFn = async (url) => {
+    seenUrl = url;
+    return {
+      ok: true, status: 200,
+      json: async () => ({ rows: [['2026-12-04', 120], ['2026-12-05', 0], ['2026-12-06', 45]] }),
+    };
+  };
+  const r = await queryViewsByDay('UC123', 'tok', 7, fetchFn);
+  assert.ok(seenUrl.includes('dimensions=day'), 'URL harus membawa dimensions=day');
+  assert.ok(seenUrl.includes('metrics=views'), 'URL harus membawa metrics=views');
+  assert.equal(r.days.length, 3);
+  assert.deepEqual(r.days[0], { date: '2026-12-04', views: 120 });
+  assert.deepEqual(r.days[2], { date: '2026-12-06', views: 45 });
+  // endDate = kemarin (ikut tanggal hari ini, bukan tanggal baris mock).
+  assert.equal(r.endDate, dateRange(7).endDate);
+  assert.equal(r.startDate, dateRange(7).startDate);
+});
+
+test('queryViewsByDay: tanpa rows -> daftar kosong (bukan throw)', async () => {
+  const fetchFn = async () => ({ ok: true, status: 200, json: async () => ({}) });
+  const r = await queryViewsByDay('UC123', 'tok', 7, fetchFn);
+  assert.deepEqual(r.days, []);
 });

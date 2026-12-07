@@ -1,21 +1,36 @@
 'use strict';
 /**
  * src/lib/quota.js — pure, tanpa Electron.
- * QuotaLedger: jatah YouTube Data API v3 = 10.000 unit/hari.
+ * Model kuota YouTube Data API v3 (aturan Google 2026 — TERVERIFIKASI):
+ * TIGA bucket terpisah, semua reset 00:00 Pacific (America/Los_Angeles):
+ *   1. Video Uploads: 100 videos.insert/hari (1 panggilan per upload).
+ *   2. Search Queries: 100 search.list/hari.
+ *   3. Pool umum: 10.000 unit/hari untuk semua endpoint lain (list, update,
+ *      thumbnails.set 50 unit, playlist, komentar, dll).
+ * Aturan lama (upload makan pool) sudah kedaluwarsa sejak Des 2025 / Jun 2026.
  * Reset harian 00:00 Pacific (America/Los_Angeles).
  *   PST (UTC-8) -> 15:00 WIB | PDT (UTC-7) -> 14:00 WIB.
  * YouTube Analytics punya kuota terpisah -> cost 0 di ledger ini.
  */
 
 const DAILY_LIMIT = 10000;
+/** Jatah harian bucket Video Uploads (videos.insert) dan Search Queries. */
+const UPLOAD_DAILY_LIMIT = 100;
+const SEARCH_DAILY_LIMIT = 100;
 
-/** Biaya per panggilan Data API (unit). Analytics = 0 (kuota terpisah). */
+/**
+ * Biaya per panggilan (unit). Analytics = 0 (kuota terpisah).
+ * videos.insert & search.list: 1 unit dari bucket MASING-MASING (bukan pool).
+ */
 const COST = Object.freeze({
   'channels.list': 1,
   'playlistItems.list': 1,
   'videos.list': 1,
-  'videos.insert': 1600, // upload — dicatat di handler upload (main.js), bukan refresh.
-  'search.list': 100, // DILARANG dipakai — hanya dicatat agar tidak ada yang iseng pakai.
+  'videos.insert': 1, // bucket Video Uploads sendiri (100/hari) — BUKAN pool 10.000.
+  'thumbnails.set': 50, // tetap dari pool umum.
+  'playlists.list': 1, // dropdown playlist di form upload (1 panggilan per ganti channel).
+  'playlistItems.insert': 50, // masukkan video ke playlist — dari pool umum.
+  'search.list': 1, // bucket Search sendiri (100/hari). DILARANG dipakai — hanya dicatat agar tidak ada yang iseng pakai.
   analytics: 0,
 });
 
@@ -126,4 +141,82 @@ class QuotaLedger {
   }
 }
 
-module.exports = { QuotaLedger, COST, DAILY_LIMIT, pacificDate, resetHourWIB };
+/**
+ * Bucket Video Uploads: 100 videos.insert/hari (1 panggilan per upload),
+ * TERPISAH dari pool 10.000 unit. Kunci hari = tanggal Pacific (sama seperti
+ * QuotaLedger — reset ikut tengah malam Pacific).
+ * State tersimpan: { date, count } — count naik +1 tiap videos.insert sukses
+ * (termasuk sukses parsial thumbnail-gagal, karena videonya tetap ter-upload).
+ */
+class UploadBucket {
+  /**
+   * @param {number} [limit=100]
+   * @param {{date:string, count:number}|null} [state] state tersimpan (untuk restore).
+   */
+  constructor(limit = UPLOAD_DAILY_LIMIT, state = null) {
+    this.limit = limit;
+    const today = pacificDate(new Date());
+    if (state && state.date === today && Number.isFinite(state.count)) {
+      this.date = state.date;
+      this.count = state.count;
+    } else {
+      this.date = today;
+      this.count = 0;
+    }
+  }
+
+  /** Roll-over kalau hari Pacific sudah berganti. */
+  _rolloverIfNeeded(now = new Date()) {
+    const today = pacificDate(now);
+    if (today && today !== this.date) {
+      this.date = today;
+      this.count = 0;
+    }
+  }
+
+  /** Slot upload terpakai hari ini. */
+  get used() {
+    this._rolloverIfNeeded();
+    return this.count;
+  }
+
+  /** Sisa slot upload hari ini. */
+  get remaining() {
+    this._rolloverIfNeeded();
+    return Math.max(0, this.limit - this.count);
+  }
+
+  /** Masih boleh upload hari ini? */
+  canUpload() {
+    this._rolloverIfNeeded();
+    return this.count < this.limit;
+  }
+
+  /**
+   * Catat 1 upload sukses. Return false (tanpa mencatat) kalau bucket penuh.
+   * @returns {boolean}
+   */
+  recordUpload() {
+    this._rolloverIfNeeded();
+    if (!this.canUpload()) return false;
+    this.count += 1;
+    return true;
+  }
+
+  /** Label untuk UI, mis. "Reset 15:00 WIB (00:00 Pacific)". */
+  get resetLabel() {
+    return `Reset ${String(resetHourWIB()).padStart(2, '0')}:00 WIB (00:00 Pacific)`;
+  }
+
+  /** State untuk disimpan ke disk (JSON). */
+  toJSON() {
+    this._rolloverIfNeeded();
+    return { date: this.date, count: this.count, limit: this.limit };
+  }
+
+  static fromJSON(state) {
+    return new UploadBucket(state && state.limit ? state.limit : UPLOAD_DAILY_LIMIT, state);
+  }
+}
+
+module.exports = { QuotaLedger, UploadBucket, COST, DAILY_LIMIT, UPLOAD_DAILY_LIMIT, SEARCH_DAILY_LIMIT, pacificDate, resetHourWIB };

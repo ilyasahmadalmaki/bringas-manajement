@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const {
   YPP_SUBS_TARGET, YPP_HOURS_TARGET,
   yppProgress, yppDisplayLabel, idleDays, stockStatus, rotationFlags,
-  appendHistoryPoint, trendDelta,
+  appendHistoryPoint, trendDelta, viewsDelta,
 } = require('../src/lib/ypp');
 
 // ---- YPP / TERPENUHI ----
@@ -147,4 +147,45 @@ test('trendDelta: belum ada histori 7 hari -> hasBaseline false', () => {
   assert.equal(trendDelta(h, now).hasBaseline, false);
   assert.equal(trendDelta([pt('2026-12-07T08:00:00Z', 100, 10, 100)], now).hasBaseline, false);
   assert.equal(trendDelta([], now).hasBaseline, false);
+});
+
+// ---- viewsDelta (v2.3: delta views vs refresh sebelumnya) ----
+
+function vpt(date, viewCount) {
+  return { date, subs: 10, watch28: 1, watch365: 2, viewCount };
+}
+
+test('viewsDelta: naik — baseline = titik persis sebelum terbaru (bukan 7 hari)', () => {
+  const h = [
+    vpt('2026-11-28T08:00:00Z', 1000),
+    vpt('2026-12-04T08:00:00Z', 1500),
+    vpt('2026-12-07T08:00:00Z', 1800),
+  ];
+  const r = viewsDelta(h);
+  assert.equal(r.hasBaseline, true);
+  assert.equal(r.viewsDelta, 300, 'baseline harus titik 4 Des (1500), bukan 28 Nov');
+  assert.equal(r.daysSpan, 3);
+});
+
+test('viewsDelta: turun — delta negatif tetap dilaporkan', () => {
+  const h = [vpt('2026-12-05T08:00:00Z', 5000), vpt('2026-12-07T08:00:00Z', 4900)];
+  const r = viewsDelta(h);
+  assert.equal(r.hasBaseline, true);
+  assert.equal(r.viewsDelta, -100);
+});
+
+test('viewsDelta: tanpa histori / titik lama tanpa viewCount -> hasBaseline false', () => {
+  assert.equal(viewsDelta([]).hasBaseline, false);
+  const h = [
+    { date: '2026-12-05T08:00:00Z', subs: 10, watch28: 1, watch365: 2 }, // titik lama tanpa viewCount
+    vpt('2026-12-07T08:00:00Z', 100),
+  ];
+  assert.equal(viewsDelta(h).hasBaseline, false);
+  assert.equal(viewsDelta([vpt('2026-12-07T08:00:00Z', 7)]).hasBaseline, false);
+});
+
+test('appendHistoryPoint: viewCount ikut tersimpan di titik baru', () => {
+  let h = [vpt('2026-12-06T08:00:00Z', 900)];
+  h = appendHistoryPoint(h, { date: '2026-12-07T08:00:00Z', subs: 11, watch28: 1, watch365: 2, viewCount: 950 }, new Date('2026-12-07T10:00:00Z'));
+  assert.equal(h[h.length - 1].viewCount, 950);
 });

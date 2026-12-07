@@ -148,6 +148,10 @@ function renderHeader() {
   const q = state.quota;
   $('quotaValue').textContent = q ? `${fmtNum(q.limit - q.used)} / ${fmtNum(q.limit)}` : '—';
   $('quotaLabel').textContent = state.quotaResetLabel || '';
+  // v2.3: slot upload harian (bucket sendiri 100/hari, bukan pool).
+  const u = state.uploadsToday;
+  $('uploadsTodayValue').textContent = u && typeof u.used === 'number' ? `${fmtNum(u.used)} / ${fmtNum(u.limit || 100)}` : '—';
+  $('uploadsTodayLabel').textContent = 'slot upload/hari';
   $('lastRefresh').textContent = state.lastRefreshAt ? fmtWIB(state.lastRefreshAt) : '—';
   $('channelCount').textContent = `${state.channels.length} channel`;
   $('autoInterval').textContent = `${state.settings.refreshIntervalMinutes || 10} mnt`;
@@ -199,6 +203,13 @@ function renderCards() {
     const trend = state.trends ? state.trends[ch.channelId] : null;
     const trendCell = !trend || !trend.hasBaseline ? '<span class="muted">mulai tercatat</span>'
       : `${trend.subsDelta >= 0 ? '▲' : '▼'} ${trend.subsDelta >= 0 ? '+' : ''}${fmtNum(trend.subsDelta)} subs · ${trend.hoursDelta >= 0 ? '▲' : '▼'} ${trend.hoursDelta >= 0 ? '+' : ''}${fmtNum1(trend.hoursDelta)} jam / ${trend.daysSpan} hari`;
+    // v2.3: Views sekarang + delta vs refresh sebelumnya (dari histori).
+    // JUJUR: ini views total saat ini, BUKAN "realtime 48 jam" ala Studio
+    // (angka itu hanya ada di Studio, tidak bisa ditarik lewat API).
+    const viewsTrend = trend && trend.views ? trend.views : null;
+    const viewsSub = !viewsTrend || !viewsTrend.hasBaseline ? '<span class="card-sub muted">mulai tercatat</span>'
+      : `<span class="card-sub">${viewsTrend.viewsDelta >= 0 ? '+' : ''}${fmtNum(viewsTrend.viewsDelta)} views sejak ${fmtDateShort(String(viewsTrend.baselineDate || '').slice(0, 10))}</span>`;
+    const viewsCell = d ? `${fmtNum(d.viewCount)}${viewsSub}` : '—';
     // v2.2: pelacak syarat YPP (ganti logika estimasi lama).
     const ypp = yppView(d);
     const yppBadgeCls = !ypp ? 'badge-nodata'
@@ -230,6 +241,7 @@ function renderCards() {
       <div class="card-row"><span class="card-label">Terjadwal</span><span class="card-value">${d ? fmtNum(schedCount) : '—'}${d ? `<span class="card-sub">terakhir ${schedLast ? fmtWIB(schedLast) : '—'}</span>` : ''}</span></div>
       <div class="card-row"><span class="card-label">Stok Terjadwal</span><span class="card-value">${stockCell}</span></div>
       <div class="card-row"><span class="card-label">Subscriber</span><span class="card-value">${d ? fmtNum(d.subscriberCount) : '—'}</span></div>
+      <div class="card-row"><span class="card-label">Views</span><span class="card-value">${viewsCell}</span></div>
       <div class="card-row"><span class="card-label">Jam Tayang 28h</span><span class="card-value">${watchCell(d ? d.watch28.hours : null)}</span></div>
       <div class="card-row"><span class="card-label">Jam Tayang 12bln</span><span class="card-value">${watchCell(d ? d.watch365.hours : null)}</span></div>
       <div class="card-row"><span class="card-label">Tren 7 Hari</span><span class="card-value">${trendCell}</span></div>
@@ -255,6 +267,16 @@ function renderDetail() {
   const trendD = state.trends ? state.trends[selectedChannelId] : null;
   const trendLine = !trendD || !trendD.hasBaseline ? 'mulai tercatat'
     : `${trendD.subsDelta >= 0 ? '+' : ''}${fmtNum(trendD.subsDelta)} subs · ${trendD.hoursDelta >= 0 ? '+' : ''}${fmtNum1(trendD.hoursDelta)} jam / ${trendD.daysSpan} hari`;
+  // v2.3: delta views vs refresh sebelumnya + Top 5 video + views 7 hari.
+  const viewsTrendD = trendD && trendD.views ? trendD.views : null;
+  const viewsDeltaLine = !viewsTrendD || !viewsTrendD.hasBaseline ? ' <span class="muted">(mulai tercatat)</span>'
+    : ` <span class="muted">(${viewsTrendD.viewsDelta >= 0 ? '+' : ''}${fmtNum(viewsTrendD.viewsDelta)} sejak ${fmtDateShort(String(viewsTrendD.baselineDate || '').slice(0, 10))})</span>`;
+  const topList = !Array.isArray(d.topVideos) || d.topVideos.length === 0
+    ? '<p class="muted">Belum ada data Top Video.</p>'
+    : `<ul>${d.topVideos.map((v) => `<li>${escapeHtml(v.title)} — <strong>${fmtNum(v.viewCount)} views</strong>${v.viewsDelta === null || v.viewsDelta === undefined ? '' : ` <span class="muted">(${v.viewsDelta >= 0 ? '+' : ''}${fmtNum(v.viewsDelta)} sejak refresh lalu)</span>`}</li>`).join('')}</ul>`;
+  const views7dList = !d.views7d || !Array.isArray(d.views7d.days) || d.views7d.days.length === 0
+    ? '<p class="muted">Belum ada data views 7 hari.</p>'
+    : `<ul>${d.views7d.days.map((day) => `<li>${fmtDateShort(day.date)}: <strong>${fmtNum(day.views)} views</strong></li>`).join('')}</ul>`;
   $('detailBody').innerHTML = `
     <div class="detail-card">
       <h3>Video Terakhir (Publik)</h3>
@@ -281,12 +303,24 @@ function renderDetail() {
       ${d.revenue28 !== null && d.revenue28 !== undefined ? `<p class="muted">Revenue 28h (estimasi): $${d.revenue28}</p>` : ''}
     </div>
     <div class="detail-card">
+      <h3>Views &amp; Top Video</h3>
+      <p>Views total: <strong>${fmtNum(d.viewCount)}</strong>${viewsDeltaLine}</p>
+      <p class="muted">Views total saat ini (bukan "realtime 48 jam" — angka itu hanya ada di YouTube Studio).</p>
+      ${topList}
+    </div>
+    <div class="detail-card">
+      <h3>Views 7 Hari</h3>
+      ${views7dList}
+      <p class="muted">Data Analytics 2–3 hari terakhir belum final — angka bisa berubah.</p>
+      ${d.views7dError ? `<p class="muted">Views 7 hari gagal: ${escapeHtml(d.views7dError)}</p>` : ''}
+    </div>
+    <div class="detail-card">
       <h3>Syarat Monetisasi (YPP)</h3>
       ${yppD ? `<p>Subs: <strong>${fmtNum(yppD.subs.value)} / ${fmtNum(yppD.subs.target)}</strong> ${yppD.subs.met ? '<span class="ypp-done-text">✓ TERPENUHI</span>' : ''}</p>
       <p>Jam tayang 12 bln: <strong>${fmtNum1(yppD.hours.value)} / ${fmtNum(yppD.hours.target)}</strong> ${yppD.hours.met ? '<span class="ypp-done-text">✓ TERPENUHI</span>' : ''}</p>
       <p><strong>${YPP_LABEL[yppD.display] || yppD.display}</strong> ${yppD.manual ? '(override manual)' : '(otomatis)'}</p>` : '<p class="muted">Belum ada data.</p>'}
       <p class="muted">Syarat angka saja (1.000 subs + 4.000 jam/12 bln). Keputusan akhir tetap di YouTube Studio &gt; Earn.</p>
-      <p class="muted">Di-refresh: ${fmtWIB(d.fetchedAt)} · Kuota dipakai refresh ini: ${d.quotaSpentThisRefresh} unit</p>
+      <p class="muted">Di-refresh: ${fmtWIB(d.fetchedAt)} · Kuota dipakai refresh ini: ${d.quotaSpentThisRefresh} unit${typeof d.analyticsCallsThisRefresh === 'number' ? ` · Analytics: ${d.analyticsCallsThisRefresh} panggilan (kuota terpisah)` : ''}</p>
     </div>`;
 }
 
@@ -393,8 +427,11 @@ function cycleManualMonet(channelId) {
 }
 
 // ---- Upload video (v2.2) ----
-const UPLOAD_COST_UNITS = 1600;
+// Kuota upload 2026 (3 bucket): videos.insert = 1 slot dari bucket 100/hari,
+// BUKAN dari pool 10.000. Yang makan pool hanya thumbnail (50 unit).
+const UPLOAD_DAILY_LIMIT = 100;
 const THUMBNAIL_COST_UNITS = 50;
+const PLAYLIST_COST_UNITS = 50;
 const TAG_MAX_TOTAL_CHARS = 500;
 /** Kategori standar YouTube (id -> label) — harus sama dengan src/lib/upload.js. */
 const YOUTUBE_CATEGORIES = [
@@ -416,6 +453,7 @@ const YOUTUBE_CATEGORIES = [
 ];
 let uploadFile = { path: '', name: '', size: 0 };
 let uploadThumb = null; // { path, name, size, width, height } atau null
+let uploadPlaylists = []; // [{playlistId, title}] milik channel tujuan yang dipilih
 let uploadBusy = false;
 
 /** Label kategori dari id (fallback: id itu sendiri). */
@@ -474,6 +512,9 @@ function openUploadModal() {
     const subs = d ? fmtNum(d.subscriberCount) : '—';
     return `<option value="${escapeHtml(ch.channelId)}">${escapeHtml(maskName(ch.title))} · ${subs} subs</option>`;
   }).join('');
+  // Pilih eksplisit channel pertama (browser memang auto-select, tapi jangan
+  // bergantung pada perilaku default — refreshUploadPlaylists butuh value ini).
+  sel.value = state.channels.length ? state.channels[0].channelId : '';
   $('upFile').value = '';
   $('upFileInfo').textContent = 'Belum ada file dipilih.';
   $('upTitle').value = '';
@@ -504,19 +545,29 @@ function openUploadModal() {
   $('btnReauthUpload').classList.add('hidden');
   uploadFile = { path: '', name: '', size: 0 };
   uploadThumb = null;
+  uploadPlaylists = [];
+  $('upPlaylist').innerHTML = '<option value="">Tanpa playlist</option>';
+  $('upPlaylist').value = '';
+  $('upPlaylist').disabled = false;
+  $('upPlaylistNote').textContent = '';
+  $('upPlaylistNote').classList.add('hidden');
   updateUploadCost();
   updateUploadReadyHint();
+  refreshUploadPlaylists();
   $('uploadModal').classList.remove('hidden');
 }
 
-function uploadTotalCostUnits() {
-  return UPLOAD_COST_UNITS + (uploadThumb ? THUMBNAIL_COST_UNITS : 0);
+function uploadSlotsUsed() {
+  const u = state.uploadsToday;
+  return u && typeof u.used === 'number' ? u.used : null;
 }
 
 function updateUploadCost() {
-  const total = uploadTotalCostUnits();
-  const extra = uploadThumb ? ' (1.600 video + 50 thumbnail)' : '';
-  $('upCost').textContent = `Biaya upload: ~${total.toLocaleString('id-ID')} unit kuota${extra} (sisa hari ini: ${fmtNum(uploadQuotaRemaining())}).`;
+  const used = uploadSlotsUsed();
+  const usedText = used === null ? '?' : fmtNum(used);
+  const thumb = uploadThumb ? ' + 50 unit pool untuk thumbnail' : '';
+  const pl = selectedPlaylistId() ? ' + 50 unit pool untuk playlist' : '';
+  $('upCost').textContent = `Upload ini memakai 1 dari 100 slot upload harian (hari ini: ${usedText}/100)${thumb}${pl} — sisa pool: ${fmtNum(uploadQuotaRemaining())} unit.`;
 }
 
 /** Tampilkan/sembunyikan pesan peringatan thumbnail (amber) atau error (merah). */
@@ -593,6 +644,67 @@ function updateUploadReadyHint() {
   hint.classList.remove('hidden');
 }
 
+/** Playlist yang dipilih di dropdown ('' = Tanpa playlist). */
+function selectedPlaylistId() {
+  const v = $('upPlaylist').value;
+  return v || '';
+}
+
+function selectedPlaylistTitle() {
+  const id = selectedPlaylistId();
+  if (!id) return '';
+  const p = uploadPlaylists.find((x) => x.playlistId === id);
+  return p ? p.title : '';
+}
+
+/**
+ * Hint scope playlist: playlistItems.insert butuh scope youtube (bukan
+ * youtube.upload). Token lama tidak punya scope ini -> dropdown dimatikan
+ * sampai login ulang sekali. Channel baru (v2.3+) punya playlistReady true.
+ */
+function updatePlaylistReadyHint() {
+  const ch = state.channels.find((c) => c.channelId === $('upChannel').value);
+  const note = $('upPlaylistNote');
+  const sel = $('upPlaylist');
+  if (!ch || ch.playlistReady === true) {
+    note.textContent = '';
+    note.classList.add('hidden');
+    sel.disabled = false;
+    return;
+  }
+  note.textContent = 'Playlist belum aktif untuk channel ini — token belum punya scope youtube. Klik Login Ulang di bawah (login dengan akun pemilik channel ini), lalu pilih playlist lagi.';
+  note.classList.remove('hidden');
+  sel.value = '';
+  sel.disabled = true;
+  updateUploadCost();
+}
+
+/**
+ * Muat playlist milik channel tujuan ke dropdown (playlists.list, 1 unit).
+ * Dipanggil tiap buka modal + tiap ganti channel tujuan.
+ */
+async function refreshUploadPlaylists() {
+  const sel = $('upPlaylist');
+  const channelId = $('upChannel').value;
+  uploadPlaylists = [];
+  sel.innerHTML = '<option value="">Tanpa playlist</option>';
+  sel.value = '';
+  updatePlaylistReadyHint();
+  if (!channelId) return;
+  try {
+    const out = await window.bringas.getPlaylists(channelId);
+    uploadPlaylists = (out && out.playlists) || [];
+    sel.innerHTML = '<option value="">Tanpa playlist</option>' + uploadPlaylists.map((p) =>
+      `<option value="${escapeHtml(p.playlistId)}">${escapeHtml(p.title)}</option>`).join('');
+    if (out && out.quota) state.quota = out.quota;
+  } catch (e) {
+    const note = $('upPlaylistNote');
+    note.textContent = `Gagal memuat playlist: ${e.message || e} — video tetap bisa di-upload tanpa playlist.`;
+    note.classList.remove('hidden');
+  }
+  updateUploadCost();
+}
+
 function uploadShowError(msg) {
   $('upResult').innerHTML = `<p class="up-error">${escapeHtml(msg)}</p>`;
 }
@@ -621,9 +733,17 @@ function validateUploadClient() {
     if (!v) errors.push('Tanggal + jam publish wajib diisi untuk video terjadwal.');
     else if (Number.isNaN(Date.parse(v)) || Date.parse(v) <= Date.now()) errors.push('Tanggal publish harus di masa depan.');
   }
-  const totalCost = uploadTotalCostUnits();
-  if (uploadQuotaRemaining() < totalCost) errors.push(`Kuota tidak cukup (butuh ~${totalCost.toLocaleString('id-ID')} unit, sisa ${fmtNum(uploadQuotaRemaining())}).`);
+  // Guard slot upload harian (bucket 100/hari, BUKAN pool): tolak kalau habis.
+  const used = uploadSlotsUsed();
+  if (used !== null && used >= UPLOAD_DAILY_LIMIT) errors.push(`Slot upload hari ini habis (${used}/${UPLOAD_DAILY_LIMIT}). Tunggu reset (${state.quotaResetLabel || '00:00 Pacific'}).`);
+  const totalCost = uploadPoolCostUnits();
+  if (uploadQuotaRemaining() < totalCost) errors.push(`Kuota pool tidak cukup untuk thumbnail (butuh ${totalCost} unit, sisa ${fmtNum(uploadQuotaRemaining())}).`);
   return errors;
+}
+
+/** Biaya pool untuk upload ini: thumbnail 50 + playlist 50, video sendiri 0 pool. */
+function uploadPoolCostUnits() {
+  return (uploadThumb ? THUMBNAIL_COST_UNITS : 0) + (selectedPlaylistId() ? PLAYLIST_COST_UNITS : 0);
 }
 
 function doUploadStart() {
@@ -638,8 +758,12 @@ function doUploadStart() {
   const thumbText = uploadThumb ? ` + thumbnail “${escapeHtml(uploadThumb.name)}”` : '';
   const kidsText = $('upKids').value === 'true' ? ' · Dibuat untuk anak-anak' : '';
   const aiText = $('upAI').checked ? ' · Konten AI' : '';
-  const totalCost = uploadTotalCostUnits();
-  $('upConfirmText').innerHTML = `Upload <strong>${escapeHtml(uploadFile.name)}</strong> (${fmtNum(uploadFile.size)} byte) ke channel <strong>${escapeHtml(maskName(ch ? ch.title : ''))}</strong> — <strong>${escapeHtml($('upTitle').value.trim())}</strong> (${escapeHtml(pubText)}). Kategori: ${escapeHtml(categoryLabel($('upCategory').value))}${parsedTags.tags.length ? ` · ${parsedTags.tags.length} tag` : ''}${thumbText}${kidsText}${aiText}. Biaya ~${totalCost.toLocaleString('id-ID')} unit kuota.`;
+  const used = uploadSlotsUsed();
+  const slotText = used === null ? '1 dari 100 slot upload harian' : `1 dari 100 slot upload harian (hari ini: ${fmtNum(used)}/100)`;
+  const poolText = uploadThumb ? ' + 50 unit pool (thumbnail)' : '';
+  const playlistText = selectedPlaylistId() ? ` · Playlist: ${escapeHtml(selectedPlaylistTitle())}` : '';
+  const poolPlText = selectedPlaylistId() ? ' + 50 unit pool (playlist)' : '';
+  $('upConfirmText').innerHTML = `Upload <strong>${escapeHtml(uploadFile.name)}</strong> (${fmtNum(uploadFile.size)} byte) ke channel <strong>${escapeHtml(maskName(ch ? ch.title : ''))}</strong> — <strong>${escapeHtml($('upTitle').value.trim())}</strong> (${escapeHtml(pubText)}). Kategori: ${escapeHtml(categoryLabel($('upCategory').value))}${parsedTags.tags.length ? ` · ${parsedTags.tags.length} tag` : ''}${thumbText}${playlistText}${kidsText}${aiText}. Biaya: ${slotText}${poolText}${poolPlText}.`;
   $('upConfirmBox').classList.remove('hidden');
   $('upResult').innerHTML = '';
 }
@@ -667,6 +791,7 @@ async function doUploadConfirm() {
     embeddable: Boolean($('upEmbed').checked),
     publicStatsViewable: Boolean($('upStats').checked),
     thumbnailPath: uploadThumb ? uploadThumb.path : undefined,
+    playlistId: selectedPlaylistId() || undefined,
   };
   uploadBusy = true;
   $('btnConfirmUpload').disabled = true;
@@ -684,6 +809,13 @@ async function doUploadConfirm() {
     if (uploadThumb) {
       if (out.thumbnailOk) extra = '<p class="up-ok">Thumbnail terpasang ✓</p>' + extra;
       else extra = `<p class="up-error">Video ter-upload, tapi thumbnail gagal: ${escapeHtml(out.thumbnailError || 'error tidak diketahui')} — pasang manual di YouTube Studio.</p>` + extra;
+    }
+    if (payload.playlistId) {
+      if (out.playlistOk) extra = `<p class="up-ok">Video masuk playlist “${escapeHtml(selectedPlaylistTitle())}” ✓</p>` + extra;
+      else {
+        extra = `<p class="up-error">Video ter-upload, tapi gagal masuk playlist: ${escapeHtml(out.playlistError || 'error tidak diketahui')} — tambah manual di YouTube Studio.</p>` + extra;
+        if (/Login ulang diperlukan/i.test(out.playlistError || '')) $('btnReauthUpload').classList.remove('hidden');
+      }
     }
     if (payload.containsSyntheticMedia) {
       extra += '<p class="muted">Penanda konten AI/altered sudah dikirim ke YouTube (containsSyntheticMedia).</p>';
@@ -716,7 +848,8 @@ async function doReauthUpload() {
     if (out && out.matched) {
       $('btnReauthUpload').classList.add('hidden');
       updateUploadReadyHint();
-      uploadShowOk('<p class="up-ok">Login ulang berhasil — scope upload sudah aktif. Silakan coba upload lagi.</p>');
+      updatePlaylistReadyHint();
+      uploadShowOk('<p class="up-ok">Login ulang berhasil — scope upload + playlist sudah aktif. Silakan coba upload lagi.</p>');
       setStatus('Login ulang berhasil.');
     } else {
       uploadShowError('Kamu login dengan akun Google yang berbeda (channel lain yang terhubung). Login ulang dengan akun pemilik channel ini.');
@@ -774,7 +907,8 @@ $('btnRefreshAll').addEventListener('click', doRefreshAll);
 $('btnAddChannel').addEventListener('click', doAddChannel);
 $('btnUpload').addEventListener('click', openUploadModal);
 $('btnCancelUpload').addEventListener('click', () => closeModal('uploadModal'));
-$('upChannel').addEventListener('change', () => { updateUploadCost(); updateUploadReadyHint(); });
+$('upChannel').addEventListener('change', () => { updateUploadCost(); updateUploadReadyHint(); refreshUploadPlaylists(); });
+$('upPlaylist').addEventListener('change', () => { updateUploadCost(); });
 $('upFile').addEventListener('change', () => {
   const f = $('upFile').files && $('upFile').files[0];
   if (!f) { uploadFile = { path: '', name: '', size: 0 }; $('upFileInfo').textContent = 'Belum ada file dipilih.'; return; }

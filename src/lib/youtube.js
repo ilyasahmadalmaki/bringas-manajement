@@ -39,6 +39,25 @@ function buildUrl(path, params) {
   return `${DATA_API}${path}?${qs.toString()}`;
 }
 
+/** POST JSON ke Data API (dipakai playlistItems.insert). Error = Error + status + body. */
+async function apiPost(url, accessToken, jsonBody, fetchFn) {
+  const doFetch = fetchFn || defaultFetch();
+  const res = await doFetch(url, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(jsonBody),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const msg = (body && body.error && body.error.message) || `HTTP ${res.status}`;
+    const err = new Error(`YouTube API: ${msg}`);
+    err.status = res.status;
+    err.body = body;
+    throw err;
+  }
+  return body;
+}
+
 /**
  * channels.list part=snippet,statistics,contentDetails — cost 1.
  * @param {string} channelId 'UC...' atau 'mine' (butuh token channel itu).
@@ -191,6 +210,62 @@ async function getDraftCount(playlistId, accessToken, fetchFn, opts = {}) {
 }
 
 /**
+ * videos.list part=statistics untuk daftar id (batch 50, 1 unit per batch).
+ * Dipakai Top Video di detail view (viewCount per video).
+ * @param {string[]} videoIds
+ * @returns {Promise<Array<{videoId:string, viewCount:number}>>}
+ */
+async function getVideoStatistics(videoIds, accessToken, fetchFn) {
+  const ids = (videoIds || []).filter(Boolean);
+  if (ids.length === 0) return [];
+  const out = [];
+  for (let i = 0; i < ids.length; i += 50) {
+    const batch = ids.slice(i, i + 50);
+    const url = buildUrl('/videos', { part: 'statistics', id: batch.join(',') });
+    const body = await apiGet(url, accessToken, fetchFn);
+    for (const it of (body && body.items) || []) {
+      out.push({
+        videoId: it.id || '',
+        viewCount: Number(it.statistics ? it.statistics.viewCount : 0) || 0,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * playlists.list part=snippet untuk channel — cost 1 (1 panggilan, max 50).
+ * Dipakai dropdown playlist di form upload (di-refresh tiap ganti channel).
+ * @returns {Promise<Array<{playlistId:string, title:string}>>}
+ */
+async function getPlaylists(channelId, accessToken, fetchFn) {
+  if (!channelId) return [];
+  const url = buildUrl('/playlists', { part: 'snippet', channelId, maxResults: 50 });
+  const body = await apiGet(url, accessToken, fetchFn);
+  return ((body && body.items) || []).map((it) => ({
+    playlistId: it.id || '',
+    title: (it.snippet && it.snippet.title) || '(tanpa judul)',
+  })).filter((p) => p.playlistId);
+}
+
+/**
+ * playlistItems.insert — masukkan video ke playlist (cost 50 unit pool).
+ * SCOPE: butuh https://www.googleapis.com/auth/youtube (atau force-ssl);
+ * youtube.upload TIDAK cukup -> 403 insufficientPermissions.
+ * @returns {Promise<{playlistItemId:string}>}
+ */
+async function addVideoToPlaylist(playlistId, videoId, accessToken, fetchFn) {
+  const url = buildUrl('/playlistItems', { part: 'snippet' });
+  const body = await apiPost(url, accessToken, {
+    snippet: {
+      playlistId,
+      resourceId: { kind: 'youtube#video', videoId },
+    },
+  }, fetchFn);
+  return { playlistItemId: body && body.id ? body.id : '' };
+}
+
+/**
  * videos.list part=contentDetails,status untuk sinyal licensedContent.
  * @param {string[]} videoIds max 50 per panggilan
  * @returns {Promise<Array<{videoId, licensedContent:boolean, privacyStatus:string}>>}
@@ -214,5 +289,8 @@ module.exports = {
   getRecentVideos,
   getDraftCount,
   getVideoDetails,
+  getVideoStatistics,
+  getPlaylists,
+  addVideoToPlaylist,
   DATA_API,
 };

@@ -104,3 +104,29 @@ test('ChannelStore: addChannel/updateChannel menyimpan thumbnail (avatar)', () =
   assert.ok(store.addChannel({ channelId: 'UC2', title: 'Dua' }).ok);
   assert.equal(store.getChannel('UC2').thumbnail, undefined);
 });
+
+// ---- v2.3: viewCount ikut di histori + state bucket upload ----
+
+test('ChannelStore: histori titik menyimpan viewCount (untuk delta views)', () => {
+  const dir = tmpDir();
+  const store = new ChannelStore(path.join(dir, 'data.json'));
+  store.addChannel({ channelId: 'UC1', title: 'Satu' });
+  assert.ok(store.recordHistory('UC1', { date: '2026-12-01T08:00:00Z', subs: 100, watch28: 10, watch365: 100, viewCount: 9000 }));
+  assert.equal(store.getHistory('UC1')[0].viewCount, 9000);
+  // Titik lama tanpa viewCount tetap valid (hasBaseline false di viewsDelta).
+  assert.ok(store.recordHistory('UC1', { date: '2026-12-02T08:00:00Z', subs: 101, watch28: 11, watch365: 101 }));
+  assert.equal(store.getHistory('UC1')[1].viewCount, undefined);
+  // Persist ke disk.
+  const store2 = new ChannelStore(path.join(dir, 'data.json'));
+  assert.equal(store2.getHistory('UC1')[0].viewCount, 9000);
+});
+
+test('ChannelStore: state bucket upload tersimpan + kembali (getUploadState/saveUploadState)', () => {
+  const dir = tmpDir();
+  const store = new ChannelStore(path.join(dir, 'data.json'));
+  assert.equal(store.getUploadState(), null);
+  store.saveUploadState({ date: '2026-12-07', count: 3, limit: 100 });
+  assert.deepEqual(store.getUploadState(), { date: '2026-12-07', count: 3, limit: 100 });
+  const store2 = new ChannelStore(path.join(dir, 'data.json'));
+  assert.deepEqual(store2.getUploadState(), { date: '2026-12-07', count: 3, limit: 100 });
+});
