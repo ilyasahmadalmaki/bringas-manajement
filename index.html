@@ -10,7 +10,7 @@
 <header class="topbar">
   <div class="brand">
     <span class="logo">BRINGAS <span class="logo-accent">MANAJEMENT</span></span>
-    <span class="tagline">Desktop v1.1 &middot; baca + upload / jadwal</span>
+    <span class="tagline">Desktop v1.1.1 &middot; baca + upload / jadwal</span>
   </div>
   <div class="top-stats">
     <div class="stat" title="Kuota YouTube Data API hari ini (reset 00:00 Pacific)">
@@ -56,7 +56,10 @@
 <!-- Modal Settings -->
 <div id="settingsModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
   <div class="modal-card">
-    <h2 id="settingsTitle">Settings</h2>
+    <div class="modal-card-head">
+      <h2 id="settingsTitle">Settings</h2>
+      <button class="modal-close" data-close="settingsModal" aria-label="Tutup" title="Tutup (Esc)">✕</button>
+    </div>
     <p class="modal-note">Client ID / Secret dari <strong>1 project Google Cloud</strong> (OAuth Desktop app).
     Disimpan lokal di userData. Jangan bagikan secret ke siapa pun.</p>
     <label>Client ID
@@ -79,7 +82,10 @@
 <!-- Modal hapus channel -->
 <div id="confirmModal" class="modal hidden" role="dialog" aria-modal="true">
   <div class="modal-card">
-    <h2>Hapus Channel?</h2>
+    <div class="modal-card-head">
+      <h2>Hapus Channel?</h2>
+      <button class="modal-close" data-close="confirmModal" aria-label="Tutup" title="Tutup (Esc)">✕</button>
+    </div>
     <p id="confirmText">Channel akan dihapus dari daftar beserta token &amp; cache-nya.</p>
     <div class="modal-actions">
       <button id="btnConfirmRemove" class="btn btn-danger">Hapus</button>
@@ -91,7 +97,10 @@
 <!-- Modal upload video (v2.2) -->
 <div id="uploadModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="uploadTitle">
   <div class="modal-card">
-    <h2 id="uploadTitle">Upload Video</h2>
+    <div class="modal-card-head">
+      <h2 id="uploadTitle">Upload Video</h2>
+      <button class="modal-close" data-close="uploadModal" aria-label="Tutup" title="Tutup (Esc)">✕</button>
+    </div>
     <p class="modal-note">Upload langsung ke channel YouTube yang terhubung. Hanya jalan atas perintah eksplisit kamu — tidak ada auto-upload.</p>
     <label>Channel tujuan
       <select id="upChannel"></select>
@@ -105,7 +114,7 @@
       <input id="upTitle" type="text" maxlength="100" placeholder="Judul video" autocomplete="off">
     </label>
     <label>Deskripsi (opsional, maks 5000 karakter)
-      <textarea id="upDesc" rows="3" maxlength="5000" placeholder="Deskripsi video"></textarea>
+      <textarea id="upDesc" rows="2" maxlength="5000" placeholder="Deskripsi video"></textarea>
     </label>
     <label>Privasi
       <select id="upPrivacy">

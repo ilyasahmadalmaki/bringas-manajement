@@ -95,26 +95,56 @@ test('v2.1 guard: jam tayang menampilkan penanda saat Analytics gagal', () => {
 const vm = require('node:vm');
 
 function makeEl() {
-  return {
+  const classSet = new Set();
+  const el = {
     textContent: '', innerHTML: '', value: '',
-    classList: { add() {}, remove() {}, toggle() {} },
-    addEventListener() {}, removeEventListener() {},
+    classList: {
+      add(c) { classSet.add(c); },
+      remove(c) { classSet.delete(c); },
+      toggle(c, force) {
+        if (force === undefined) { if (classSet.has(c)) classSet.delete(c); else classSet.add(c); }
+        else if (force) classSet.add(c); else classSet.delete(c);
+      },
+      contains(c) { return classSet.has(c); },
+    },
+    _handlers: {},
+    addEventListener(type, fn) { (el._handlers[type] ||= []).push(fn); },
+    removeEventListener() {},
     dataset: {}, style: {},
   };
+  return el;
 }
 
 function runRendererWithState(fixture) {
   const elements = {};
+  const docHandlers = {};
+  const calls = { refreshAll: 0 };
+  // Modal mulai tersembunyi seperti di index.html (class "modal hidden").
+  for (const id of ['uploadModal', 'settingsModal', 'confirmModal']) {
+    elements[id] = makeEl();
+    elements[id].id = id; // backdrop handler memakai m.id
+    elements[id].classList.add('hidden');
+  }
+  const modalCloseBtns = ['uploadModal', 'settingsModal', 'confirmModal'].map((id) => {
+    const b = makeEl();
+    b.dataset.close = id;
+    return b;
+  });
   const documentStub = {
     getElementById: (id) => (elements[id] ||= makeEl()),
-    querySelectorAll: () => [],
-    addEventListener() {},
+    querySelectorAll: (sel) => {
+      if (sel === '.modal') return ['uploadModal', 'settingsModal', 'confirmModal'].map((id) => elements[id]);
+      if (sel === '.modal-close') return modalCloseBtns;
+      return [];
+    },
+    addEventListener(type, fn) { (docHandlers[type] ||= []).push(fn); },
   };
   const context = {
     document: documentStub,
     window: {
       bringas: {
         getState: async () => fixture,
+        refreshAll: async () => { calls.refreshAll++; return { results: [], errors: [] }; },
         on() {},
       },
     },
@@ -123,7 +153,12 @@ function runRendererWithState(fixture) {
   vm.createContext(context);
   vm.runInContext(rendererSrc, context);
   // loadState() di akhir file bersifat async — tunggu sampai render selesai.
-  return new Promise((resolve) => setImmediate(() => setImmediate(() => resolve(elements))));
+  return new Promise((resolve) => setImmediate(() => setImmediate(() => {
+    elements.__docHandlers = docHandlers;
+    elements.__modalCloseBtns = modalCloseBtns;
+    elements.__calls = calls;
+    resolve(elements);
+  })));
 }
 
 function snapshotFixture(overrides = {}) {
@@ -175,7 +210,11 @@ test('kartu: nama disensor, tanpa ID channel, tanpa judul video, ada Terjadwal',
   assert.ok(html.includes('Terjadwal'), 'label Terjadwal harus ada');
   assert.ok(html.includes('terakhir'), 'tanggal terjadwal terakhir harus ada');
   assert.ok(html.includes('12,5 jam'), 'jam tayang 28h harus tampil');
-  assert.ok(html.includes('3 private · 7 unlisted'), 'rincian draft harus tampil');
+  // v2.2.1: Pribadi & Tidak publik jadi baris sendiri (bukan teks kecil).
+  assert.ok(/Draft<\/span><span class="card-value">10<\/span>/.test(html), 'baris Draft harus tampil total 10');
+  assert.ok(/Pribadi<\/span><span class="card-value">3<\/span>/.test(html), 'baris Pribadi harus tampil 3');
+  assert.ok(/Tidak publik<\/span><span class="card-value">7<\/span>/.test(html), 'baris Tidak publik harus tampil 7');
+  assert.ok(!html.includes('private ·'), 'rincian kecil "X private · Y unlisted" harus hilang dari kartu');
   // Channel lama tanpa field scheduled di snapshot -> fallback 0, tetap tampil normal.
   assert.ok(html.includes('0'), 'snapshot lama tanpa scheduled harus fallback 0');
 });
@@ -213,7 +252,7 @@ test('v2.2 guard: estimasi licensedContent hilang, YPP yang tampil', () => {
   assert.ok(rendererSrc.includes('SYARAT TERPENUHI'), 'label SYARAT TERPENUHI harus ada');
   assert.ok(rendererSrc.includes('ypp-bar'), 'bar progress YPP harus ada');
   assert.ok(rendererSrc.includes('GILIRAN HARI INI'), 'badge giliran harus ada');
-  assert.ok(rendererSrc.includes('Stok Video'), 'baris Stok Video harus ada');
+  assert.ok(rendererSrc.includes('Stok Terjadwal'), 'baris Stok Terjadwal harus ada');
   assert.ok(rendererSrc.includes('Stok menipis'), 'peringatan stok menipis harus ada');
   assert.ok(rendererSrc.includes('Tren 7 Hari'), 'baris Tren 7 Hari harus ada');
   assert.ok(rendererSrc.includes('mulai tercatat'), 'tren tanpa histori harus tampil "mulai tercatat"');
@@ -252,7 +291,7 @@ test('kartu v2.2: YPP TERPENUHI + giliran + stok menipis + tren', async () => {
       { channelId: 'UCBBB', title: 'Kanal Sepi', thumbnail: '' },
     ],
     cache: {
-      UCAAA: { data: snapshotFixture(), isCache: true, fetchedAt: '2026-12-07T05:00:00Z' },
+      UCAAA: { data: snapshotFixture({ drafts: { draft: 10, private: 3, unlisted: 7, scheduled: 15, lastScheduled: '2026-12-20T10:00:00Z', pagesUsed: 1, totalChecked: 25, truncated: false } }), isCache: true, fetchedAt: '2026-12-07T05:00:00Z' },
       UCBBB: { data: snapshotFixture({ subscriberCount: 214, watch28: { hours: 0 }, watch365: { hours: 37.6 }, drafts: { draft: 3, private: 0, unlisted: 3, scheduled: 0, lastScheduled: null, pagesUsed: 1, totalChecked: 3, truncated: false }, monet: { subs: { value: 214, target: 1000, met: false }, hours: { value: 37.6, target: 4000, met: false }, ready: false, status: 'proses', display: 'proses', manual: null, autoStatus: 'proses' } }), isCache: true, fetchedAt: '2026-12-07T05:00:00Z' },
     },
     rotation: { dueChannelId: 'UCBBB', flags: {
@@ -280,9 +319,14 @@ test('kartu v2.2: YPP TERPENUHI + giliran + stok menipis + tren', async () => {
   assert.ok(html.includes('GILIRAN HARI INI'), 'badge giliran harus tampil di channel paling lama idle');
   assert.ok(html.includes('Diam 9 hari'), 'peringatan diam >7 hari harus tampil');
   assert.ok(html.includes('Diam 43 hari'), 'idle 43 hari (stale) harus tampil sebagai "Diam 43 hari"');
-  // Stok: UCBBB stok 3 (<12) -> menipis; UCAAA stok 12 (10 draft + 2 terjadwal) -> aman.
-  assert.ok(html.includes('Stok menipis'), 'stok <12 harus ada peringatan');
-  assert.ok(html.includes('12 video'), 'stok 12 video harus tampil');
+  // Stok v2.2.1 = TERJADWAL saja (draft TIDAK masuk): UCAAA terjadwal 15 -> aman;
+  // UCBBB terjadwal 0 -> menipis (walau punya 3 draft).
+  assert.ok(html.includes('Stok Terjadwal'), 'label harus "Stok Terjadwal"');
+  assert.ok(html.includes('15 video'), 'stok 15 video (terjadwal) harus tampil');
+  assert.ok(html.includes('Stok menipis'), 'stok terjadwal <12 harus ada peringatan');
+  assert.equal(html.split('Stok menipis').length - 1, 1, 'hanya UCBBB yang boleh kena peringatan stok');
+  assert.ok(!html.includes('Stok Video'), 'label lama "Stok Video" harus hilang');
+  assert.ok(!html.includes('draft ·'), 'sub-teks draft + terjadwal lama harus hilang dari stok');
   // Tren: UCAAA ada delta, UCBBB belum ada histori.
   assert.ok(html.includes('+15 subs'), 'delta subs harus tampil');
   assert.ok(html.includes('+779,3 jam'), 'delta jam harus tampil');
@@ -309,4 +353,140 @@ test('kartu v2.2: cache lama (monet bentuk lama) tetap tampil YPP dari angka men
   assert.ok(html.includes('SYARAT TERPENUHI'), 'cache lama harus tetap dihitung YPP-nya dari subs + jam mentah');
   assert.ok(!html.includes('kemungkinan-monet'), 'label lama tidak boleh muncul di kartu');
   assert.ok(!html.includes('licensedContent'), 'sinyal lama tidak boleh muncul di kartu');
+});
+
+// ---- v2.2.1: modal bisa ditutup + stok terjadwal saja + pisah draft ----
+test('v2.2.1 guard: modal scrollable, footer sticky, tombol × + Esc + backdrop', () => {
+  assert.ok(/\.modal-card\s*\{[^}]*max-height\s*:\s*min\(92vh,\s*640px\)/.test(stylesSrc), '.modal-card harus punya max-height min(92vh, 640px)');
+  assert.ok(/\.modal-card\s*\{[^}]*overflow-y\s*:\s*auto/.test(stylesSrc), '.modal-card harus punya overflow-y: auto');
+  assert.ok(/\.modal-actions\s*\{[^}]*position\s*:\s*sticky/.test(stylesSrc), '.modal-actions harus sticky');
+  assert.ok(/\.modal-actions\s*\{[^}]*bottom\s*:\s*0/.test(stylesSrc), '.modal-actions harus menempel di bottom: 0');
+  assert.ok(stylesSrc.includes('.modal-close'), 'CSS tombol × harus ada');
+  assert.ok(stylesSrc.includes('.modal-card-head'), 'CSS header modal harus ada');
+  assert.ok(/\.modal-card-head\s*\{[^}]*position\s*:\s*sticky/.test(stylesSrc), 'header modal harus sticky supaya × selalu kelihatan');
+  assert.ok(indexSrc.includes('class="modal-close"'), 'tombol × harus ada di markup');
+  assert.ok(indexSrc.includes('data-close="uploadModal"'), '× upload harus menutup uploadModal');
+  assert.ok(indexSrc.includes('data-close="settingsModal"'), '× settings harus menutup settingsModal');
+  assert.ok(indexSrc.includes('data-close="confirmModal"'), '× confirm harus menutup confirmModal');
+  assert.ok(indexSrc.includes('rows="2"'), 'textarea deskripsi dipadatkan ke rows=2');
+  assert.ok(rendererSrc.includes("e.key === 'Escape'"), 'handler Escape harus ada');
+  assert.ok(rendererSrc.includes('closeOpenModal'), 'fungsi closeOpenModal harus ada');
+  assert.ok(rendererSrc.includes('e.target === m'), 'klik backdrop harus menutup modal');
+  assert.ok(rendererSrc.includes('function closeModal'), 'fungsi closeModal harus ada');
+});
+
+test('kartu v2.2.1: Pribadi & Tidak publik jadi baris sendiri', async () => {
+  const fixture = {
+    channels: [
+      { channelId: 'UCAAA', title: 'Kanal Campur', thumbnail: '' },
+      { channelId: 'UCBBB', title: 'Kanal Kosong', thumbnail: '' },
+      { channelId: 'UCCCC', title: 'Kanal Privat', thumbnail: '' },
+    ],
+    cache: {
+      UCAAA: { data: snapshotFixture({ drafts: { draft: 10, private: 3, unlisted: 7, scheduled: 0, lastScheduled: null, pagesUsed: 1, totalChecked: 10, truncated: false } }), isCache: true, fetchedAt: '2026-12-07T05:00:00Z' },
+      UCBBB: { data: snapshotFixture({ drafts: { draft: 0, private: 0, unlisted: 0, scheduled: 0, lastScheduled: null, pagesUsed: 1, totalChecked: 0, truncated: false } }), isCache: true, fetchedAt: '2026-12-07T05:00:00Z' },
+      UCCCC: { data: snapshotFixture({ drafts: { draft: 5, private: 5, unlisted: 0, scheduled: 0, lastScheduled: null, pagesUsed: 1, totalChecked: 5, truncated: false } }), isCache: true, fetchedAt: '2026-12-07T05:00:00Z' },
+    },
+    settings: {}, quota: null, quotaResetLabel: '', lastRefreshAt: null,
+  };
+  const el = await runRendererWithState(fixture);
+  const html = el.channelGrid.innerHTML;
+  assert.ok(/Draft<\/span><span class="card-value">10<\/span>/.test(html), 'Draft total 10');
+  assert.ok(/Pribadi<\/span><span class="card-value">3<\/span>/.test(html), 'Pribadi 3');
+  assert.ok(/Tidak publik<\/span><span class="card-value">7<\/span>/.test(html), 'Tidak publik 7');
+  assert.ok(/Pribadi<\/span><span class="card-value">0<\/span>/.test(html), 'kasus 0/0: Pribadi 0');
+  assert.ok(/Tidak publik<\/span><span class="card-value">0<\/span>/.test(html), 'kasus 0/0: Tidak publik 0');
+  assert.ok(/Pribadi<\/span><span class="card-value">5<\/span>/.test(html), 'hanya-private: Pribadi 5');
+  assert.ok(!html.includes('private ·'), 'rincian kecil "X private · Y unlisted" harus hilang');
+});
+
+test('kartu v2.2.1: stok = terjadwal saja (draft tidak masuk hitungan)', async () => {
+  const fixture = {
+    channels: [
+      { channelId: 'UCAAA', title: 'amNGDrivi', thumbnail: '' }, // kasus nyata: draft 226, terjadwal 0
+      { channelId: 'UCBBB', title: 'Kanal Aman', thumbnail: '' }, // draft 0, terjadwal 15
+      { channelId: 'UCCCC', title: 'Kanal Hampir', thumbnail: '' }, // terjadwal 11
+    ],
+    cache: {
+      UCAAA: { data: snapshotFixture({ drafts: { draft: 226, private: 1, unlisted: 225, scheduled: 0, lastScheduled: null, pagesUsed: 1, totalChecked: 226, truncated: false } }), isCache: true, fetchedAt: '2026-12-07T05:00:00Z' },
+      UCBBB: { data: snapshotFixture({ drafts: { draft: 0, private: 0, unlisted: 0, scheduled: 15, lastScheduled: '2026-12-20T10:00:00Z', pagesUsed: 1, totalChecked: 15, truncated: false } }), isCache: true, fetchedAt: '2026-12-07T05:00:00Z' },
+      UCCCC: { data: snapshotFixture({ drafts: { draft: 4, private: 2, unlisted: 2, scheduled: 11, lastScheduled: '2026-12-18T10:00:00Z', pagesUsed: 1, totalChecked: 15, truncated: false } }), isCache: true, fetchedAt: '2026-12-07T05:00:00Z' },
+    },
+    settings: {}, quota: null, quotaResetLabel: '', lastRefreshAt: null,
+  };
+  const el = await runRendererWithState(fixture);
+  const html = el.channelGrid.innerHTML;
+  assert.ok(html.includes('Stok Terjadwal'), 'label harus "Stok Terjadwal"');
+  assert.ok(html.includes('0 video'), 'draft 226 + terjadwal 0 -> stok 0 video');
+  assert.ok(html.includes('15 video'), 'draft 0 + terjadwal 15 -> stok 15 video');
+  assert.ok(html.includes('11 video'), 'terjadwal 11 -> stok 11 video');
+  assert.ok(!html.includes('226 video'), 'draft 226 tidak boleh jadi angka stok');
+  assert.equal(html.split('Stok menipis').length - 1, 2, 'peringatan hanya untuk stok 0 dan 11 (bukan 15)');
+});
+
+test('detail v2.2.1: Pribadi & Tidak publik terpisah + catatan kejujuran API', async () => {
+  const fixture = {
+    channels: [{ channelId: 'UCAAA', title: 'amNGDrivi', thumbnail: '' }],
+    cache: {
+      UCAAA: { data: snapshotFixture({ drafts: { draft: 10, private: 3, unlisted: 7, scheduled: 2, lastScheduled: '2026-12-20T10:00:00Z', pagesUsed: 1, totalChecked: 12, truncated: false } }), isCache: true, fetchedAt: '2026-12-07T05:00:00Z' },
+    },
+    settings: {}, quota: null, quotaResetLabel: '', lastRefreshAt: null,
+  };
+  const el = await runRendererWithState(fixture);
+  // Klik kartu -> buka detail.
+  const fakeTarget = {
+    closest: (sel) => (sel === '[data-channel]' ? { dataset: { channel: 'UCAAA' } } : null),
+  };
+  el.channelGrid._handlers.click[0]({ target: fakeTarget });
+  const detail = el.detailBody.innerHTML;
+  assert.ok(detail.includes('Pribadi: <strong>3</strong>'), 'detail harus pisah Pribadi 3');
+  assert.ok(detail.includes('Tidak publik: <strong>7</strong>'), 'detail harus pisah Tidak publik 7');
+  assert.ok(detail.includes('Draft: <strong>10</strong>'), 'detail harus tampil total Draft 10');
+  assert.ok(!detail.includes('3 private · 7 unlisted'), 'rincian lama harus hilang dari detail');
+  assert.ok(detail.includes('tidak punya status "draft" terpisah'), 'catatan kejujuran API harus ada');
+});
+
+test('modal v2.2.1: Tutup / × / Esc / backdrop menutup modal upload, F5 tetap refresh', async () => {
+  const fixture = {
+    channels: [{ channelId: 'UCAAA', title: 'amNGDrivi', thumbnail: '' }],
+    cache: { UCAAA: { data: snapshotFixture(), isCache: true, fetchedAt: '2026-12-07T05:00:00Z' } },
+    settings: {}, quota: { limit: 10000, used: 96 }, quotaResetLabel: '', lastRefreshAt: null,
+  };
+  const el = await runRendererWithState(fixture);
+  const keydown = el.__docHandlers.keydown[0];
+  const openUpload = () => el.btnUpload._handlers.click[0]();
+  const isHidden = (id) => el[id].classList.contains('hidden');
+
+  // Tutup (tombol di footer).
+  openUpload();
+  assert.equal(isHidden('uploadModal'), false, 'modal harus terbuka setelah klik Upload');
+  el.btnCancelUpload._handlers.click[0]();
+  assert.equal(isHidden('uploadModal'), true, 'Tutup harus menutup modal');
+
+  // Tombol ×.
+  openUpload();
+  el.__modalCloseBtns[0]._handlers.click[0]();
+  assert.equal(isHidden('uploadModal'), true, '× harus menutup modal');
+
+  // Esc.
+  openUpload();
+  keydown({ key: 'Escape' });
+  assert.equal(isHidden('uploadModal'), true, 'Esc harus menutup modal');
+
+  // Esc saat tidak ada modal terbuka: tidak boleh error / mengubah apa pun.
+  keydown({ key: 'Escape' });
+  assert.equal(isHidden('uploadModal'), true, 'Esc tanpa modal terbuka harus aman');
+
+  // Backdrop: klik tepat di backdrop menutup; klik anak (isi modal) tidak.
+  openUpload();
+  el.uploadModal._handlers.click[0]({ target: el.uploadModal });
+  assert.equal(isHidden('uploadModal'), true, 'klik backdrop harus menutup modal');
+  openUpload();
+  el.uploadModal._handlers.click[0]({ target: el.upTitle });
+  assert.equal(isHidden('uploadModal'), false, 'klik isi modal tidak boleh menutup');
+
+  // F5 tetap refresh (jangan rusak).
+  keydown({ key: 'F5', preventDefault() {} });
+  await new Promise((r) => setImmediate(() => setImmediate(r)));
+  assert.equal(el.__calls.refreshAll, 1, 'F5 harus tetap memanggil refreshAll');
 });

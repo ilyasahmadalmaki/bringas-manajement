@@ -53,13 +53,13 @@ function idleDays(publishedAtISO, now = new Date()) {
 }
 
 /**
- * Stok video = draft + terjadwal.
- * @param {number} draft
- * @param {number} scheduled
+ * Stok video = video TERJADWAL saja (koreksi user 2026-12-07: draft TIDAK
+ * masuk hitungan stok — draft itu stok belum publish, bukan stok terjadwal).
+ * @param {number} scheduled — jumlah video terjadwal
  * @returns {{stock:number, low:boolean}}
  */
-function stockStatus(draft, scheduled) {
-  const stock = (Number(draft) || 0) + (Number(scheduled) || 0);
+function stockStatus(scheduled) {
+  const stock = Number(scheduled) || 0;
   return { stock, low: stock < STOCK_LOW };
 }
 

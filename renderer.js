@@ -187,11 +187,14 @@ function renderCards() {
       : stale ? `<span class="card-sub warn">Diam ${idle} hari ⚠️</span>`
       : `<span class="card-sub">${idle} hari lalu</span>`;
     const dueBadge = isDue ? '<span class="badge badge-due">GILIRAN HARI INI</span>' : '';
-    // v2.2: stok video = draft + terjadwal; < 12 video -> peringatan.
-    const stock = d && d.drafts ? (d.drafts.draft || 0) + (typeof d.drafts.scheduled === 'number' ? d.drafts.scheduled : 0) : null;
+    // v2.2.1 (koreksi user): stok = video TERJADWAL saja; draft TIDAK masuk hitungan.
+    // v2.1: terjadwal — fallback 0 / '—' untuk snapshot lama tanpa field ini.
+    const schedCount = d && d.drafts && typeof d.drafts.scheduled === 'number' ? d.drafts.scheduled : 0;
+    const schedLast = d && d.drafts ? d.drafts.lastScheduled : null;
+    const stock = d && d.drafts ? schedCount : null;
     const stockLow = stock !== null && stock < 12;
     const stockCell = stock === null ? '—'
-      : `${fmtNum(stock)} video${d ? `<span class="card-sub">${d.drafts.draft} draft · ${typeof d.drafts.scheduled === 'number' ? d.drafts.scheduled : 0} terjadwal</span>` : ''}${stockLow ? ' <span class="warn" title="Stok di bawah 12 video (~2 hari upload)">⚠️ Stok menipis</span>' : ''}`;
+      : `${fmtNum(stock)} video${stockLow ? ' <span class="warn" title="Stok terjadwal di bawah 12 video (~2 hari upload)">⚠️ Stok menipis</span>' : ''}`;
     // v2.2: tren 7 hari (dari state.trends kiriman main).
     const trend = state.trends ? state.trends[ch.channelId] : null;
     const trendCell = !trend || !trend.hasBaseline ? '<span class="muted">mulai tercatat</span>'
@@ -217,16 +220,15 @@ function renderCards() {
     const watchErr = d && d.analyticsError ? escapeHtml(d.analyticsError) : '';
     const watchCell = (h) => h === null || h === undefined ? '—'
       : watchErr ? `<span class="warn" title="Analytics gagal: ${watchErr}">— ⚠️</span>` : fmtHours(h);
-    // v2.1: terjadwal — fallback 0 / '—' untuk snapshot lama tanpa field ini.
-    const schedCount = d && d.drafts && typeof d.drafts.scheduled === 'number' ? d.drafts.scheduled : 0;
-    const schedLast = d && d.drafts ? d.drafts.lastScheduled : null;
     return `<article data-channel="${escapeHtml(ch.channelId)}" class="channel-card${selectedChannelId === ch.channelId ? ' selected' : ''}">
       <div class="card-head">${avatarHtml(ch, d)}<strong>${escapeHtml(maskName(ch.title))}</strong>${dueBadge}${statusBadge}</div>
       <div class="card-row"><span class="card-label">Video Upload</span><span class="card-value">${d ? fmtNum(d.videoCount) : '—'}</span></div>
       <div class="card-row"><span class="card-label">Terakhir Publik</span><span class="card-value">${latest}${idleSub}</span></div>
-      <div class="card-row"><span class="card-label">Draft</span><span class="card-value">${d ? fmtNum(d.drafts.draft) : '—'}${d ? `<span class="card-sub">${d.drafts.private} private · ${d.drafts.unlisted} unlisted</span>` : ''}</span></div>
+      <div class="card-row"><span class="card-label">Draft</span><span class="card-value">${d ? fmtNum(d.drafts.draft) : '—'}</span></div>
+      <div class="card-row"><span class="card-label">Pribadi</span><span class="card-value">${d ? fmtNum(d.drafts.private) : '—'}</span></div>
+      <div class="card-row"><span class="card-label">Tidak publik</span><span class="card-value">${d ? fmtNum(d.drafts.unlisted) : '—'}</span></div>
       <div class="card-row"><span class="card-label">Terjadwal</span><span class="card-value">${d ? fmtNum(schedCount) : '—'}${d ? `<span class="card-sub">terakhir ${schedLast ? fmtWIB(schedLast) : '—'}</span>` : ''}</span></div>
-      <div class="card-row"><span class="card-label">Stok Video</span><span class="card-value">${stockCell}</span></div>
+      <div class="card-row"><span class="card-label">Stok Terjadwal</span><span class="card-value">${stockCell}</span></div>
       <div class="card-row"><span class="card-label">Subscriber</span><span class="card-value">${d ? fmtNum(d.subscriberCount) : '—'}</span></div>
       <div class="card-row"><span class="card-label">Jam Tayang 28h</span><span class="card-value">${watchCell(d ? d.watch28.hours : null)}</span></div>
       <div class="card-row"><span class="card-label">Jam Tayang 12bln</span><span class="card-value">${watchCell(d ? d.watch365.hours : null)}</span></div>
@@ -261,8 +263,11 @@ function renderDetail() {
     </div>
     <div class="detail-card">
       <h3>Draft (5 Terbaru)</h3>
-      <p>Draft: <strong>${fmtNum(d.drafts.draft)}</strong> (${d.drafts.private} private · ${d.drafts.unlisted} unlisted)</p>
+      <p>Draft: <strong>${fmtNum(d.drafts.draft)}</strong></p>
+      <p>Pribadi: <strong>${fmtNum(d.drafts.private)}</strong></p>
+      <p>Tidak publik: <strong>${fmtNum(d.drafts.unlisted)}</strong></p>
       <p>Terjadwal: <strong>${fmtNum(typeof d.drafts.scheduled === 'number' ? d.drafts.scheduled : 0)}</strong>${d.drafts.lastScheduled ? ` · terakhir ${fmtWIB(d.drafts.lastScheduled)}` : ''}</p>
+      <p class="muted">Pribadi &amp; Tidak publik dibaca dari status privasi video — YouTube tidak punya status "draft" terpisah di API.</p>
       <p class="muted">Dihitung dari uploads playlist (max ${d.drafts.pagesUsed} halaman${d.drafts.truncated ? ' — terpotong, channel besar' : ''}).</p>
       <ul>${recentList}</ul>
     </div>
@@ -535,6 +540,26 @@ async function doReauthUpload() {
   }
 }
 
+// ---- Modal: tutup via tombol × / Esc / klik backdrop (v2.2.1) ----
+function closeModal(id) {
+  $(id).classList.add('hidden');
+  if (id === 'confirmModal') pendingRemoveId = null; // sama seperti tombol Batal
+}
+
+function closeOpenModal() {
+  // Tutup modal yang sedang terbuka (upload diutamakan, lalu settings, lalu confirm).
+  for (const id of ['uploadModal', 'settingsModal', 'confirmModal']) {
+    if (!$(id).classList.contains('hidden')) { closeModal(id); return; }
+  }
+}
+
+document.querySelectorAll('.modal-close').forEach((b) => {
+  b.addEventListener('click', () => closeModal(b.dataset.close));
+});
+document.querySelectorAll('.modal').forEach((m) => {
+  m.addEventListener('click', (e) => { if (e.target === m) closeModal(m.id); });
+});
+
 // ---- Events (delegation untuk tombol di dalam kartu) ----
 $('channelGrid').addEventListener('click', (e) => {
   const refreshBtn = e.target.closest('[data-refresh]');
@@ -562,7 +587,7 @@ $('searchBox').addEventListener('input', renderCards);
 $('btnRefreshAll').addEventListener('click', doRefreshAll);
 $('btnAddChannel').addEventListener('click', doAddChannel);
 $('btnUpload').addEventListener('click', openUploadModal);
-$('btnCancelUpload').addEventListener('click', () => $('uploadModal').classList.add('hidden'));
+$('btnCancelUpload').addEventListener('click', () => closeModal('uploadModal'));
 $('upChannel').addEventListener('change', () => { updateUploadCost(); updateUploadReadyHint(); });
 $('upFile').addEventListener('change', () => {
   const f = $('upFile').files && $('upFile').files[0];
@@ -588,7 +613,7 @@ $('btnExport').addEventListener('click', async () => {
 });
 $('btnSettings').addEventListener('click', openSettings);
 $('btnSaveSettings').addEventListener('click', saveSettings);
-$('btnCancelSettings').addEventListener('click', () => $('settingsModal').classList.add('hidden'));
+$('btnCancelSettings').addEventListener('click', () => closeModal('settingsModal'));
 $('btnCloseDetail').addEventListener('click', () => { selectedChannelId = null; renderCards(); renderDetail(); });
 $('btnConfirmRemove').addEventListener('click', async () => {
   $('confirmModal').classList.add('hidden');
@@ -602,7 +627,7 @@ $('btnConfirmRemove').addEventListener('click', async () => {
   } catch (e) { setStatus(`Gagal hapus: ${e.message || e}`); }
   pendingRemoveId = null;
 });
-$('btnCancelRemove').addEventListener('click', () => { $('confirmModal').classList.add('hidden'); pendingRemoveId = null; });
+$('btnCancelRemove').addEventListener('click', () => closeModal('confirmModal'));
 
 // Menu & auto-refresh dari main process.
 if (window.bringas && window.bringas.on) {
@@ -628,6 +653,7 @@ if (window.bringas && window.bringas.on) {
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'F5') { e.preventDefault(); doRefreshAll(); }
+  else if (e.key === 'Escape') { closeOpenModal(); }
 });
 
 loadState();

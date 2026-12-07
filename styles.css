@@ -150,7 +150,25 @@ main { padding: 20px 24px 32px; }
 .modal-card {
   background: var(--surface); border: 1px solid rgba(34,211,238,.30); border-radius: 12px;
   padding: 24px; width: min(520px, 92vw); box-shadow: var(--shadow);
+  /* v2.2.1: kartu tidak boleh meluber keluar viewport — isi di-scroll di dalam kartu. */
+  max-height: min(92vh, 640px);
+  overflow-y: auto;
 }
+/* v2.2.1: header modal menempel di atas kartu supaya tombol × selalu kelihatan. */
+.modal-card-head {
+  display: flex; justify-content: space-between; align-items: flex-start; gap: 12px;
+  position: sticky; top: 0; z-index: 2;
+  background: var(--surface);
+  margin: -24px -24px 0; padding: 24px 24px 8px;
+}
+.modal-card-head h2 { margin: 0; }
+.modal-close {
+  flex: none; width: 30px; height: 30px; border-radius: 8px;
+  background: transparent; border: 1px solid var(--border-soft);
+  color: var(--muted); font-size: 15px; line-height: 1; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.modal-close:hover { color: var(--text); border-color: var(--cyan); }
 .modal-card h2 { margin-top: 0; color: var(--cyan); }
 .modal-card label { display: block; margin: 12px 0; color: var(--text); font-size: 13px; }
 .modal-card input {
@@ -160,6 +178,14 @@ main { padding: 20px 24px 32px; }
 }
 .modal-card input:focus { border-color: var(--cyan); }
 .modal-note { color: var(--muted); font-size: 12px; line-height: 1.5; }
-.modal-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px; }
+/* v2.2.1: footer aksi menempel di bawah kartu supaya tombol (Login Ulang /
+   Upload / Tutup) SELALU kelihatan tanpa scroll, berapa pun tinggi isi modal. */
+.modal-actions {
+  display: flex; gap: 10px; justify-content: flex-end;
+  position: sticky; bottom: 0; z-index: 2;
+  background: var(--surface);
+  margin: 16px -24px -24px; padding: 12px 24px 24px;
+  border-top: 1px solid var(--border-soft);
+}
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 8px; }

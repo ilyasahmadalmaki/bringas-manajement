@@ -100,11 +100,13 @@ test('rotationFlags: seri -> yang pertama menang; tanpa tanggal -> tidak ada gil
 });
 
 // ---- Stok ----
-test('stockStatus: draft + terjadwal, <12 -> low', () => {
-  assert.deepEqual(stockStatus(10, 1), { stock: 11, low: true });
-  assert.deepEqual(stockStatus(226, 0), { stock: 226, low: false }); // amNGDrivi aman
-  assert.deepEqual(stockStatus(5, 7), { stock: 12, low: false }); // pas 12 tidak low
-  assert.deepEqual(stockStatus(0, 0), { stock: 0, low: true });
+test('stockStatus: terjadwal SAJA, <12 -> low (koreksi user 2026-12-07)', () => {
+  assert.deepEqual(stockStatus(1), { stock: 1, low: true });
+  assert.deepEqual(stockStatus(0), { stock: 0, low: true }); // amNGDrivi: draft 226 tapi terjadwal 0 -> stok 0 + menipis
+  assert.deepEqual(stockStatus(11), { stock: 11, low: true }); // 11 terjadwal -> menipis
+  assert.deepEqual(stockStatus(12), { stock: 12, low: false }); // pas 12 tidak low
+  assert.deepEqual(stockStatus(15), { stock: 15, low: false });
+  assert.deepEqual(stockStatus(undefined), { stock: 0, low: true });
 });
 
 // ---- Histori + tren ----
