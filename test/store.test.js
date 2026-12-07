@@ -73,3 +73,15 @@ test('TokenStore: safeStorage override (mock) dipakai kalau ada', () => {
   ts.save('UC9', 'tok-xyz');
   assert.equal(ts.get('UC9'), 'tok-xyz');
 });
+
+test('ChannelStore: addChannel/updateChannel menyimpan thumbnail (avatar)', () => {
+  const dir = tmpDir();
+  const store = new ChannelStore(path.join(dir, 'data.json'));
+  assert.ok(store.addChannel({ channelId: 'UC1', title: 'Satu', thumbnail: 'https://x/t.jpg' }).ok);
+  assert.equal(store.getChannel('UC1').thumbnail, 'https://x/t.jpg');
+  assert.ok(store.updateChannel('UC1', { thumbnail: 'https://x/t2.jpg' }));
+  assert.equal(store.getChannel('UC1').thumbnail, 'https://x/t2.jpg');
+  // Channel lama tanpa thumbnail tetap valid (fallback inisial di renderer).
+  assert.ok(store.addChannel({ channelId: 'UC2', title: 'Dua' }).ok);
+  assert.equal(store.getChannel('UC2').thumbnail, undefined);
+});

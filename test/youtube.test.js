@@ -26,6 +26,7 @@ test('getChannel: parse snippet/statistics/contentDetails, cost 1', async () => 
   }]]);
   const ch = await getChannel('UC123', 'tok', fetchFn);
   assert.equal(ch.title, 'Kanal Tes');
+  assert.equal(ch.thumbnail, 'https://x/t.jpg');
   assert.equal(ch.subscriberCount, 1234);
   assert.equal(ch.videoCount, 56);
   assert.equal(ch.uploadsPlaylistId, 'UU123');

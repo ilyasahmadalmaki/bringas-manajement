@@ -58,6 +58,14 @@ function escapeHtml(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+/** Avatar bulat channel: thumbnail dari snapshot (di-refresh) / record channel, fallback inisial. */
+function avatarHtml(ch, d) {
+  const initial = escapeHtml(((ch.title || '?').trim().charAt(0) || '?').toUpperCase());
+  const url = (d && d.thumbnail) || ch.thumbnail || '';
+  if (!url) return `<span class="avatar"><span class="avatar-initial">${initial}</span></span>`;
+  return `<span class="avatar"><img src="${escapeHtml(url)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()"><span class="avatar-initial">${initial}</span></span>`;
+}
+
 function snapshotOf(channelId) {
   const c = state.cache[channelId];
   return c ? c.data : null;
@@ -123,7 +131,7 @@ function renderTable() {
       ? `<button class="btn btn-small monet-toggle" data-monet="${escapeHtml(ch.channelId)}" title="Override manual: klik untuk ganti Otomatis → Monet → Belum">${monet.manual ? 'Manual: ' + (monet.manual === 'monet' ? 'Monet' : 'Belum') : 'Otomatis'}</button>`
       : '';
     return `<tr data-channel="${escapeHtml(ch.channelId)}" class="${selectedChannelId === ch.channelId ? 'selected' : ''}">
-      <td><strong>${escapeHtml(ch.title)}</strong><br><span style="color:var(--muted);font-size:11px">${escapeHtml(ch.channelId)}</span></td>
+      <td><div class="channel-cell">${avatarHtml(ch, d)}<div class="channel-text"><strong>${escapeHtml(ch.title)}</strong><span class="channel-id">${escapeHtml(ch.channelId)}</span></div></div></td>
       <td class="num">${d ? fmtNum(d.videoCount) : '—'}</td>
       <td>${latest}${d && d.latestPublic ? `<br><span style="color:var(--muted);font-size:11px">${escapeHtml(d.latestPublic.title)}</span>` : ''}</td>
       <td class="num">${d ? fmtNum(d.drafts.draft) : '—'}${d ? `<br><span style="color:var(--muted);font-size:11px">${d.drafts.private} private · ${d.drafts.unlisted} unlisted</span>` : ''}</td>

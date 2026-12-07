@@ -157,7 +157,7 @@ async function refreshOneChannel(channelId) {
     isCache: false,
   };
 
-  store.updateChannel(channelId, { title: info.title });
+  store.updateChannel(channelId, { title: info.title, thumbnail: info.thumbnail });
   store.setCache(channelId, snapshot);
   saveQuota();
   return snapshot;
@@ -241,7 +241,7 @@ function startOAuthFlow() {
           done(new Error('Tidak bisa membaca channel dari akun Google ini.'));
           return;
         }
-        const added = store.addChannel({ channelId: info.id, title: info.title });
+        const added = store.addChannel({ channelId: info.id, title: info.title, thumbnail: info.thumbnail });
         if (!added.ok && added.reason !== 'channel sudah ditambahkan') {
           done(new Error(added.reason || 'Gagal menambah channel.'));
           return;
