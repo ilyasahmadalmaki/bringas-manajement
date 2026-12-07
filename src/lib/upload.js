@@ -13,7 +13,11 @@ const fs = require('fs');
 const path = require('path');
 
 const UPLOAD_COST = 1600; // unit kuota videos.insert
+const THUMBNAIL_COST = 50; // unit kuota thumbnails.set
 const UPLOAD_INIT_URL = 'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status';
+const THUMBNAIL_SET_URL = 'https://www.googleapis.com/upload/youtube/v3/thumbnails/set';
+const THUMBNAIL_MAX_BYTES = 50 * 1024 * 1024; // 50 MB — aturan YouTube 2026 (desktop); aturan lama 2 MB sudah tidak berlaku.
+const TAG_MAX_TOTAL_CHARS = 500; // total panjang semua tag (YouTube).
 
 // Ukuran chunk 8 MB — kelipatan 256 KB, sesuai syarat resumable upload Google.
 const CHUNK_SIZE = 8 * 1024 * 1024;
@@ -28,12 +32,118 @@ const MIME_BY_EXT = {
   '.m4v': 'video/x-m4v',
 };
 
+/** MIME thumbnail yang diterima YouTube (thumbnails.set). */
+const THUMBNAIL_MIME_BY_EXT = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+};
+
+/** Kategori standar YouTube (id -> label). Dipakai form upload + validasi. */
+const YOUTUBE_CATEGORIES = Object.freeze([
+  { id: '1', label: 'Film & Animation' },
+  { id: '2', label: 'Autos & Vehicles' },
+  { id: '10', label: 'Music' },
+  { id: '15', label: 'Pets & Animals' },
+  { id: '17', label: 'Sports' },
+  { id: '19', label: 'Travel & Events' },
+  { id: '20', label: 'Gaming' },
+  { id: '22', label: 'People & Blogs' },
+  { id: '23', label: 'Comedy' },
+  { id: '24', label: 'Entertainment' },
+  { id: '25', label: 'News & Politics' },
+  { id: '26', label: 'Howto & Style' },
+  { id: '27', label: 'Education' },
+  { id: '28', label: 'Science & Technology' },
+  { id: '29', label: 'Nonprofits & Activism' },
+]);
+
+const VALID_LICENSES = ['youtube', 'creativeCommon'];
+const VALID_LANGUAGES = ['id', 'en'];
+
+/** Total biaya kuota upload: 1.600 video + 50 kalau ada thumbnail. */
+function uploadTotalCost(hasThumbnail) {
+  return UPLOAD_COST + (hasThumbnail ? THUMBNAIL_COST : 0);
+}
+
 const VALID_PRIVACY = ['public', 'unlisted', 'private', 'scheduled'];
 
 /** MIME type dari ekstensi file; default video/mp4. */
 function mimeForFile(filePath) {
   const ext = path.extname(String(filePath || '')).toLowerCase();
   return MIME_BY_EXT[ext] || 'video/mp4';
+}
+
+/** MIME thumbnail dari ekstensi file; '' kalau tidak dikenal. */
+function thumbnailMimeForFile(filePath) {
+  const ext = path.extname(String(filePath || '')).toLowerCase();
+  return THUMBNAIL_MIME_BY_EXT[ext] || '';
+}
+
+/**
+ * Parse tag mentah (string dipisah koma) jadi array bersih.
+ * Truncate: buang tag dari belakang sampai total <= 500 karakter.
+ * @returns {{tags:string[], totalChars:number, truncated:boolean}}
+ */
+function parseTags(raw) {
+  const list = String(raw || '').split(',').map((t) => t.trim()).filter(Boolean);
+  return normalizeTags(list);
+}
+
+/**
+ * Normalisasi array tag: buang yang kosong, truncate dari belakang
+ * sampai total panjang <= 500 karakter.
+ * @returns {{tags:string[], totalChars:number, truncated:boolean}}
+ */
+function normalizeTags(tags) {
+  const list = (Array.isArray(tags) ? tags : []).map((t) => String(t).trim()).filter(Boolean);
+  let total = list.reduce((s, t) => s + t.length, 0);
+  let truncated = false;
+  const kept = [...list];
+  while (kept.length > 0 && total > TAG_MAX_TOTAL_CHARS) {
+    total -= kept.pop().length;
+    truncated = true;
+  }
+  return { tags: kept, totalChars: total, truncated };
+}
+
+/**
+ * Validasi file thumbnail (format + ukuran). Dimensi/rasio dicek terpisah
+ * di renderer (peringatan, bukan error) karena butuh Image.
+ * @returns {{ok:boolean, errors:string[]}}
+ */
+function validateThumbnailFile({ fileName, fileSize } = {}) {
+  const errors = [];
+  if (typeof fileName !== 'string' || !thumbnailMimeForFile(fileName)) {
+    errors.push('Thumbnail harus JPG atau PNG.');
+  }
+  if (typeof fileSize !== 'number' || !Number.isFinite(fileSize) || fileSize <= 0) {
+    errors.push('Ukuran thumbnail harus lebih dari 0 byte.');
+  } else if (fileSize > THUMBNAIL_MAX_BYTES) {
+    errors.push('Thumbnail maksimal 50 MB.');
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+/**
+ * Peringatan dimensi thumbnail (BUKAN error — file tetap bisa di-upload).
+ * Aturan YouTube 2026: rekomendasi 3840x2160 (4K) rasio 16:9, lebar min 640px.
+ * @returns {string[]} peringatan (kosong kalau sudah ideal).
+ */
+function validateThumbnailDims({ width, height } = {}) {
+  const warnings = [];
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    warnings.push('Dimensi thumbnail tidak bisa dibaca.');
+    return warnings;
+  }
+  if (width < 640) {
+    warnings.push(`Lebar thumbnail ${width}px — YouTube minta minimal 640px.`);
+  }
+  const ratio = width / height;
+  if (Math.abs(ratio - 16 / 9) > 0.02) {
+    warnings.push('Rasio thumbnail bukan 16:9 — rekomendasi YouTube 3840×2160 (4K).');
+  }
+  return warnings;
 }
 
 /** Ambil header dari res.headers, baik Headers (fetch asli) maupun objek polos (mock). */
@@ -61,10 +171,10 @@ function sleep(ms) {
 
 /**
  * Validasi form upload.
- * @param {{title:string, description?:string, privacyStatus:string, publishAt?:string, filePath:string, fileSize:number}} form
+ * @param {{title:string, description?:string, privacyStatus:string, publishAt?:string, filePath:string, fileSize:number, tags?:string[], categoryId?:string, madeForKids?:boolean, containsSyntheticMedia?:boolean, defaultLanguage?:string, defaultAudioLanguage?:string, license?:string, embeddable?:boolean, publicStatsViewable?:boolean}} form
  * @returns {{ok:boolean, errors:string[]}} — errors Bahasa Indonesia.
  */
-function validateUploadForm({ title, description, privacyStatus, publishAt, filePath, fileSize } = {}) {
+function validateUploadForm({ title, description, privacyStatus, publishAt, filePath, fileSize, tags, categoryId, madeForKids, containsSyntheticMedia, defaultLanguage, defaultAudioLanguage, license, embeddable, publicStatsViewable } = {}) {
   const errors = [];
 
   if (typeof title !== 'string' || title.trim().length === 0) {
@@ -100,25 +210,69 @@ function validateUploadForm({ title, description, privacyStatus, publishAt, file
     errors.push('Ukuran file harus lebih dari 0 byte.');
   }
 
+  if (tags !== undefined) {
+    if (!Array.isArray(tags)) {
+      errors.push('Tag harus berupa daftar.');
+    } else if (tags.reduce((s, t) => s + String(t).length, 0) > TAG_MAX_TOTAL_CHARS) {
+      errors.push('Total tag maksimal 500 karakter.');
+    }
+  }
+
+  if (categoryId !== undefined && categoryId !== null && categoryId !== '' && !YOUTUBE_CATEGORIES.some((c) => c.id === String(categoryId))) {
+    errors.push('Kategori tidak dikenal.');
+  }
+
+  if (license !== undefined && license !== null && license !== '' && !VALID_LICENSES.includes(license)) {
+    errors.push('Lisensi tidak dikenal.');
+  }
+
+  for (const lang of [defaultLanguage, defaultAudioLanguage]) {
+    if (lang !== undefined && lang !== null && lang !== '' && !VALID_LANGUAGES.includes(lang)) {
+      errors.push('Bahasa tidak dikenal (id/en).');
+      break;
+    }
+  }
+
+  for (const b of [madeForKids, containsSyntheticMedia, embeddable, publicStatsViewable]) {
+    if (b !== undefined && typeof b !== 'boolean') {
+      errors.push('Nilai ya/tidak tidak valid.');
+      break;
+    }
+  }
+
   return { ok: errors.length === 0, errors };
 }
 
 /**
  * Bangun body metadata untuk videos.insert (part=snippet,status).
  * privacyStatus 'scheduled' dipetakan jadi { privacyStatus: 'private', publishAt }.
- * @returns {{snippet:{title:string, description:string}, status:{privacyStatus:string, publishAt?:string}}}
+ * Field baru hanya ditambahkan kalau diisi (panggilan lama tanpa field baru
+ * menghasilkan bentuk yang sama seperti sebelumnya).
+ * @returns {{snippet:{title:string, description:string, tags?:string[], categoryId?:string, defaultLanguage?:string, defaultAudioLanguage?:string}, status:{privacyStatus:string, publishAt?:string, license?:string, embeddable?:boolean, publicStatsViewable?:boolean, madeForKids?:boolean, selfDeclaredMadeForKids?:boolean, containsSyntheticMedia?:boolean}}}
  */
-function buildUploadMetadata({ title, description, privacyStatus, publishAt } = {}) {
+function buildUploadMetadata({ title, description, privacyStatus, publishAt, tags, categoryId, madeForKids, containsSyntheticMedia, defaultLanguage, defaultAudioLanguage, license, embeddable, publicStatsViewable } = {}) {
   const status = privacyStatus === 'scheduled'
     ? { privacyStatus: 'private' }
     : { privacyStatus };
   if (privacyStatus === 'scheduled' && publishAt) {
     status.publishAt = publishAt;
   }
-  return {
-    snippet: { title, description: description || '' },
-    status,
-  };
+  if (license !== undefined && license !== null && license !== '') status.license = license;
+  if (typeof embeddable === 'boolean') status.embeddable = embeddable;
+  if (typeof publicStatsViewable === 'boolean') status.publicStatsViewable = publicStatsViewable;
+  if (typeof madeForKids === 'boolean') {
+    status.madeForKids = madeForKids;
+    status.selfDeclaredMadeForKids = true;
+  }
+  // Pengungkapan konten AI/altered (A/S): DIDUKUNG videos.insert sejak 30 Okt 2024
+  // (Revision History YouTube Data API v3) via status.containsSyntheticMedia.
+  if (typeof containsSyntheticMedia === 'boolean') status.containsSyntheticMedia = containsSyntheticMedia;
+  const snippet = { title, description: description || '' };
+  if (Array.isArray(tags) && tags.length > 0) snippet.tags = tags;
+  if (categoryId !== undefined && categoryId !== null && categoryId !== '') snippet.categoryId = String(categoryId);
+  if (defaultLanguage) snippet.defaultLanguage = defaultLanguage;
+  if (defaultAudioLanguage) snippet.defaultAudioLanguage = defaultAudioLanguage;
+  return { snippet, status };
 }
 
 /**
@@ -244,4 +398,42 @@ async function uploadVideo({ accessToken, filePath, fileSize, metadata, onProgre
   };
 }
 
-module.exports = { UPLOAD_COST, UPLOAD_INIT_URL, validateUploadForm, buildUploadMetadata, isScopeError, uploadVideo };
+/**
+ * Pasang thumbnail custom via thumbnails.set (SETELAH videos.insert sukses).
+ * POST media upload ke /upload/youtube/v3/thumbnails/set?videoId=...
+ * Retry 1x (jeda 2 detik) untuk 404 (video belum siap) atau 5xx.
+ * Scope youtube.upload sudah cukup untuk thumbnails.set.
+ * @returns {Promise<object>} body respons YouTube.
+ */
+async function uploadThumbnail({ accessToken, videoId, filePath, fileSize, fetchFn } = {}) {
+  const doFetch = fetchFn || fetch;
+  const mime = thumbnailMimeForFile(filePath);
+  if (!mime) throw new Error('Thumbnail harus JPG atau PNG.');
+  if (!videoId) throw new Error('videoId wajib diisi untuk pasang thumbnail.');
+  const buf = await fs.promises.readFile(filePath);
+  const size = typeof fileSize === 'number' ? fileSize : buf.length;
+  const url = `${THUMBNAIL_SET_URL}?videoId=${encodeURIComponent(videoId)}`;
+  for (let attempt = 0; attempt <= 1; attempt += 1) {
+    const res = await doFetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': mime,
+        'Content-Length': String(size),
+      },
+      body: buf,
+    });
+    if (res.ok) return res.json().catch(() => ({}));
+    if ((res.status === 404 || (res.status >= 500 && res.status < 600)) && attempt === 0) {
+      await sleep(2000);
+      continue;
+    }
+    const msg = await extractErrorMessage(res);
+    const err = new Error(`Gagal pasang thumbnail: ${msg}`);
+    err.status = res.status;
+    throw err;
+  }
+  throw new Error('Gagal pasang thumbnail: percobaan ulang habis.');
+}
+
+module.exports = { UPLOAD_COST, THUMBNAIL_COST, THUMBNAIL_MAX_BYTES, TAG_MAX_TOTAL_CHARS, UPLOAD_INIT_URL, THUMBNAIL_SET_URL, YOUTUBE_CATEGORIES, uploadTotalCost, parseTags, normalizeTags, thumbnailMimeForFile, validateThumbnailFile, validateThumbnailDims, validateUploadForm, buildUploadMetadata, isScopeError, uploadVideo, uploadThumbnail };

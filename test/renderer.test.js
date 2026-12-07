@@ -145,6 +145,7 @@ function runRendererWithState(fixture) {
       bringas: {
         getState: async () => fixture,
         refreshAll: async () => { calls.refreshAll++; return { results: [], errors: [] }; },
+        uploadVideo: async (p) => { calls.uploadPayload = p; return { videoId: 'VID1', url: 'https://www.youtube.com/watch?v=VID1', thumbnailOk: true }; },
         on() {},
       },
     },
@@ -489,4 +490,179 @@ test('modal v2.2.1: Tutup / × / Esc / backdrop menutup modal upload, F5 tetap r
   keydown({ key: 'F5', preventDefault() {} });
   await new Promise((r) => setImmediate(() => setImmediate(r)));
   assert.equal(el.__calls.refreshAll, 1, 'F5 harus tetap memanggil refreshAll');
+});
+
+// ---- v2.2.2: form upload lengkap ----
+const { YOUTUBE_CATEGORIES } = require('../src/lib/upload');
+const { parseTags: libParseTags, validateThumbnailDims: libThumbDims } = require('../src/lib/upload');
+
+function extractRendererFn(name, ...argNames) {
+  const re = new RegExp(`function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`);
+  const m = re.exec(rendererSrc);
+  assert.ok(m, `${name} harus ada di renderer.js`);
+  return new Function(...argNames, `${m[0]}; return ${name};`)(...argNames.map(() => 500));
+}
+
+test('v2.2.2 guard: semua field baru ada di markup + renderer + main + CSS', () => {
+  for (const id of ['upThumb', 'upThumbInfo', 'upThumbWarn', 'upTags', 'upTagsNote', 'upCategory', 'upLang', 'upAudioLang', 'upAI', 'upKids', 'upKidsNote', 'upLicense', 'upEmbed', 'upStats']) {
+    assert.ok(indexSrc.includes(`id="${id}"`), `field ${id} harus ada di index.html`);
+  }
+  assert.ok(indexSrc.includes('<option value="10" selected>Music</option>'), 'kategori default harus Music (10)');
+  assert.ok(indexSrc.includes('value="false" selected>Bukan untuk anak-anak'), 'default anak-anak harus "Bukan untuk anak-anak"');
+  assert.ok(indexSrc.includes('accept="image/jpeg,image/png,.jpg,.jpeg,.png"'), 'input thumbnail harus membatasi JPG/PNG');
+  assert.ok(stylesSrc.includes('.up-section'), 'CSS .up-section harus ada');
+  assert.ok(stylesSrc.includes('.up-row'), 'CSS .up-row harus ada');
+  assert.ok(stylesSrc.includes('.up-check'), 'CSS .up-check harus ada');
+  assert.ok(stylesSrc.includes('.up-warn'), 'CSS .up-warn harus ada');
+  assert.ok(stylesSrc.includes('input[type="checkbox"]'), 'CSS checkbox harus ada');
+  for (const fn of ['parseTags', 'thumbnailDimsWarnings', 'categoryLabel', 'uploadTotalCostUnits', 'onThumbnailPicked', 'updateTagsNote', 'setThumbWarn', 'clearThumbnail']) {
+    assert.ok(rendererSrc.includes(`function ${fn}`), `fungsi ${fn} harus ada di renderer.js`);
+  }
+  assert.ok(rendererSrc.includes('THUMBNAIL_COST_UNITS'), 'konstanta biaya thumbnail harus ada di renderer');
+  assert.ok(rendererSrc.includes('containsSyntheticMedia'), 'renderer harus mengirim containsSyntheticMedia');
+  assert.ok(rendererSrc.includes('thumbnailPath'), 'renderer harus mengirim thumbnailPath');
+  assert.ok(rendererSrc.includes('Thumbnail terpasang'), 'pesan sukses thumbnail harus ada');
+  assert.ok(rendererSrc.includes('thumbnail gagal'), 'pesan sukses parsial thumbnail harus ada');
+  assert.ok(rendererSrc.includes('containsSyntheticMedia'), 'pesan konfirmasi AI harus menyebut containsSyntheticMedia');
+  assert.ok(mainSrc.includes('uploadThumbnail'), 'main harus memanggil uploadThumbnail');
+  assert.ok(mainSrc.includes('thumbnailOk'), 'main harus mengembalikan thumbnailOk');
+  assert.ok(mainSrc.includes('thumbnailError'), 'main harus mengembalikan thumbnailError');
+  assert.ok(mainSrc.includes('THUMBNAIL_COST'), 'main harus memakai THUMBNAIL_COST');
+  assert.ok(mainSrc.includes('validateThumbnailFile'), 'main harus memvalidasi thumbnail');
+  assert.ok(mainSrc.includes('normalizeTags'), 'main harus menormalisasi tag');
+  assert.ok(mainSrc.includes('uploadTotalCost'), 'main harus memakai uploadTotalCost');
+  // Modal v2.2.1 tidak boleh rusak: scroll + sticky footer tetap ada.
+  assert.ok(/\.modal-card\s*\{[^}]*overflow-y\s*:\s*auto/.test(stylesSrc), '.modal-card tetap scrollable');
+  assert.ok(/\.modal-actions\s*\{[^}]*position\s*:\s*sticky/.test(stylesSrc), '.modal-actions tetap sticky');
+});
+
+test('v2.2.2: daftar kategori renderer sama persis dengan lib', () => {
+  const block = /const YOUTUBE_CATEGORIES = \[([\s\S]*?)\];/.exec(rendererSrc);
+  assert.ok(block, 'YOUTUBE_CATEGORIES harus ada di renderer.js');
+  const rendererCats = [...block[1].matchAll(/\{\s*id:\s*'(\d+)',\s*label:\s*'([^']+)'\s*\}/g)]
+    .map((m) => ({ id: m[1], label: m[2] }));
+  assert.equal(rendererCats.length, 15, 'harus ada 15 kategori');
+  assert.deepEqual(rendererCats, [...YOUTUBE_CATEGORIES]);
+});
+
+test('v2.2.2: parseTags renderer identik dengan lib', () => {
+  const rendererParseTags = extractRendererFn('parseTags', 'TAG_MAX_TOTAL_CHARS');
+  const samples = ['', 'a, b, c', '  a ,, b  ,', `${'x'.repeat(300)}, ${'y'.repeat(300)}`, 'x'.repeat(501), 'satu,dua,tiga'];
+  for (const s of samples) {
+    assert.deepEqual(rendererParseTags(s), libParseTags(s), `parseTags(${JSON.stringify(s.slice(0, 20))}) harus sama`);
+  }
+});
+
+test('v2.2.2: thumbnailDimsWarnings renderer identik dengan lib', () => {
+  const rendererWarn = extractRendererFn('thumbnailDimsWarnings');
+  const samples = [{ width: 3840, height: 2160 }, { width: 1280, height: 720 }, { width: 640, height: 360 }, { width: 639, height: 360 }, { width: 1000, height: 1000 }, { width: 0, height: 0 }, {}];
+  for (const s of samples) {
+    assert.deepEqual(rendererWarn(s.width, s.height), libThumbDims(s), `dims ${JSON.stringify(s)} harus sama`);
+  }
+});
+
+test('modal v2.2.2: default field baru + catatan tag + catatan anak + thumbnail valid/invalid', async () => {
+  const fixture = {
+    channels: [{ channelId: 'UCAAA', title: 'amNGDrivi', thumbnail: '' }],
+    cache: { UCAAA: { data: snapshotFixture(), isCache: true, fetchedAt: '2026-12-07T05:00:00Z' } },
+    settings: {}, quota: { limit: 10000, used: 96 }, quotaResetLabel: '', lastRefreshAt: null,
+  };
+  const el = await runRendererWithState(fixture);
+  const openUpload = () => el.btnUpload._handlers.click[0]();
+
+  openUpload();
+  // Default field baru.
+  assert.equal(el.upCategory.value, '10', 'kategori default harus 10 (Music)');
+  assert.equal(el.upLang.value, 'id', 'bahasa video default harus id');
+  assert.equal(el.upAudioLang.value, 'id', 'bahasa audio default harus id');
+  assert.equal(el.upKids.value, 'false', 'anak-anak default harus false');
+  assert.equal(el.upAI.checked, false, 'AI default tidak dicentang');
+  assert.equal(el.upLicense.value, 'youtube', 'lisensi default harus youtube');
+  assert.equal(el.upEmbed.checked, true, 'embed default ON');
+  assert.equal(el.upStats.checked, true, 'stats default ON');
+  assert.ok(el.upCost.textContent.includes('1.600'), 'biaya tanpa thumbnail harus 1.600');
+  assert.ok(!el.upCost.textContent.includes('1.650'), 'biaya tanpa thumbnail tidak boleh 1.650');
+
+  // Catatan tag: 2 tag -> hitungan; >500 -> dipotong.
+  el.upTags.value = 'rain, sleep';
+  el.upTags._handlers.input[0]();
+  assert.ok(el.upTagsNote.textContent.includes('2 tag'), 'catatan harus menyebut 2 tag');
+  assert.equal(el.upTagsNote.classList.contains('hidden'), false, 'catatan tag harus tampil');
+  el.upTags.value = `${'x'.repeat(300)}, ${'y'.repeat(300)}`;
+  el.upTags._handlers.input[0]();
+  assert.ok(el.upTagsNote.textContent.includes('dipotong'), 'tag >500 harus ada pemberitahuan dipotong');
+
+  // Catatan anak-anak muncul saat memilih "Dibuat untuk anak-anak".
+  el.upKids.value = 'true';
+  el.upKids._handlers.change[0]();
+  assert.equal(el.upKidsNote.classList.contains('hidden'), false, 'catatan anak-anak harus tampil');
+  el.upKids.value = 'false';
+  el.upKids._handlers.change[0]();
+  assert.equal(el.upKidsNote.classList.contains('hidden'), true, 'catatan anak-anak harus hilang lagi');
+
+  // Thumbnail valid -> biaya jadi 1.650 + info tampil.
+  el.upThumb.files = [{ name: 'cover.png', size: 5000, path: '/tmp/cover.png' }];
+  el.upThumb._handlers.change[0]();
+  assert.ok(el.upCost.textContent.includes('1.650'), 'biaya dengan thumbnail harus 1.650');
+  assert.ok(el.upThumbInfo.textContent.includes('cover.png'), 'info thumbnail harus tampil');
+
+  // Thumbnail gif -> ditolak, biaya kembali 1.600.
+  el.upThumb.files = [{ name: 'cover.gif', size: 5000, path: '/tmp/cover.gif' }];
+  el.upThumb._handlers.change[0]();
+  assert.ok(el.upThumbWarn.textContent.includes('JPG atau PNG'), 'gif harus ditolak dengan pesan format');
+  assert.ok(el.upCost.textContent.includes('1.600'), 'biaya harus kembali 1.600 setelah thumbnail ditolak');
+  assert.ok(!el.upCost.textContent.includes('1.650'), 'tidak boleh 1.650 setelah thumbnail ditolak');
+
+  // Thumbnail >50MB -> ditolak.
+  el.upThumb.files = [{ name: 'besar.png', size: 50 * 1024 * 1024 + 1, path: '/tmp/besar.png' }];
+  el.upThumb._handlers.change[0]();
+  assert.ok(el.upThumbWarn.textContent.includes('50 MB'), 'thumbnail >50MB harus ditolak');
+});
+
+test('modal v2.2.2: payload upload membawa semua field baru + pesan thumbnail terpasang', async () => {
+  const fixture = {
+    channels: [{ channelId: 'UCAAA', title: 'amNGDrivi', thumbnail: '' }],
+    cache: { UCAAA: { data: snapshotFixture(), isCache: true, fetchedAt: '2026-12-07T05:00:00Z' } },
+    settings: {}, quota: { limit: 10000, used: 96 }, quotaResetLabel: '', lastRefreshAt: null,
+  };
+  const el = await runRendererWithState(fixture);
+  el.btnUpload._handlers.click[0]();
+  el.upTitle.value = 'Judul Tes';
+  el.upFile.files = [{ name: 'video.mp4', size: 1000, path: '/tmp/video.mp4' }];
+  el.upFile._handlers.change[0]();
+  el.upPrivacy.selectedOptions = [{ textContent: 'Unlisted (tidak publik, bisa dibuka lewat link)' }];
+  el.upCategory.value = '20';
+  el.upTags.value = 'rain, sleep';
+  el.upAI.checked = true;
+  el.upKids.value = 'false';
+  el.upThumb.files = [{ name: 'cover.png', size: 5000, path: '/tmp/cover.png' }];
+  el.upThumb._handlers.change[0]();
+
+  // Langkah 1: konfirmasi menampilkan ringkasan metadata.
+  el.btnDoUpload._handlers.click[0]();
+  assert.equal(el.upConfirmBox.classList.contains('hidden'), false, 'kotak konfirmasi harus tampil');
+  assert.ok(el.upConfirmText.innerHTML.includes('Gaming'), 'ringkasan harus menyebut kategori Gaming');
+  assert.ok(el.upConfirmText.innerHTML.includes('2 tag'), 'ringkasan harus menyebut 2 tag');
+  assert.ok(el.upConfirmText.innerHTML.includes('cover.png'), 'ringkasan harus menyebut thumbnail');
+  assert.ok(el.upConfirmText.innerHTML.includes('Konten AI'), 'ringkasan harus menyebut Konten AI');
+  assert.ok(el.upConfirmText.innerHTML.includes('1.650'), 'ringkasan harus menyebut biaya 1.650');
+
+  // Langkah 2: konfirmasi -> payload lengkap ke main.
+  el.btnConfirmUpload._handlers.click[0]();
+  await new Promise((r) => setImmediate(() => setImmediate(() => setImmediate(r))));
+  const p = el.__calls.uploadPayload;
+  assert.ok(p, 'uploadVideo harus dipanggil');
+  assert.equal(p.title, 'Judul Tes');
+  assert.deepEqual([...p.tags], ['rain', 'sleep']); // spread: array dari VM context beda realm/prototype
+  assert.equal(p.categoryId, '20');
+  assert.equal(p.madeForKids, false);
+  assert.equal(p.containsSyntheticMedia, true);
+  assert.equal(p.defaultLanguage, 'id');
+  assert.equal(p.defaultAudioLanguage, 'id');
+  assert.equal(p.license, 'youtube');
+  assert.equal(p.embeddable, true);
+  assert.equal(p.publicStatsViewable, true);
+  assert.equal(p.thumbnailPath, '/tmp/cover.png');
+  assert.ok(el.upResult.innerHTML.includes('Thumbnail terpasang'), 'hasil harus menyebut thumbnail terpasang');
+  assert.ok(el.upResult.innerHTML.includes('containsSyntheticMedia'), 'hasil harus menyebut penanda AI terkirim');
 });

@@ -150,6 +150,10 @@ Tidak ada scope `youtube.upload` di v1 — reader tidak butuh izin upload.
 
 Tombol **⬆ Upload Video** mengunggah video langsung ke channel yang dipilih (judul, deskripsi, privasi Publik/Unlisted/Private/Terjadwal + tanggal-jam publish, dengan konfirmasi eksplisit dan progress). Scope baru: `https://www.googleapis.com/auth/youtube.upload`. **Token lama tidak punya scope ini** — tiap channel yang ditambahkan sebelum v2.2 harus **login ulang sekali** (tombol "Login Ulang" di form upload, atau Tambah Channel lagi dengan akun pemilik channel itu); token baru otomatis membawa scope upload. Biaya: **~1.600 unit kuota per upload** (ditampilkan di form sebelum upload; upload ditolak kalau sisa kuota tidak cukup). `youtube.upload` adalah scope sensitif: di status **Testing** upload jalan untuk Test users; untuk pemakaian publik perlu verifikasi Google.
 
+### Upload video — field lengkap (v2.2.2)
+
+Form upload sekarang membawa metadata lengkap: **thumbnail custom** (JPG/PNG, maks 50 MB, rekomendasi 3840×2160 4K 16:9 — aturan YouTube 2026; dipasang via `thumbnails.set` setelah video ter-upload, +50 unit; kalau thumbnail gagal, video tetap ter-upload dan app melaporkannya sebagai sukses parsial, bukan upload gagal), **tag** (pisah koma, total maks 500 karakter — kelebihan dipotong dengan pemberitahuan), **kategori** (dropdown 15 kategori standar, default Music), **bahasa video & audio** (id/en, default id), **konten AI/altered** (checkbox → `status.containsSyntheticMedia` — DIDUKUNG `videos.insert` sejak 30 Okt 2024 menurut Revision History YouTube Data API v3), **dibuat untuk anak-anak** (default bukan; kalau ya, komentar/notifikasi dibatasi YouTube), **lisensi** (YouTube standar / Creative Commons), **izinkan embed** dan **statistik publik terlihat** (default ON). Biaya: **~1.600 unit video + 50 unit kalau pakai thumbnail** (ditampilkan di form sebelum upload; upload ditolak kalau sisa kuota tidak cukup).
+
 ---
 
 ## 3. Cara jalanin (di PC)

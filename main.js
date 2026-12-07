@@ -16,7 +16,7 @@ const { QuotaLedger, COST } = require('./src/lib/quota');
 const { getChannel, getLatestPublicVideo, getRecentVideos, getDraftCount } = require('./src/lib/youtube');
 const { queryWatchTime28, queryWatchTime365, queryRevenue } = require('./src/lib/analytics');
 const { yppProgress, yppDisplayLabel, rotationFlags, trendDelta } = require('./src/lib/ypp');
-const { validateUploadForm, buildUploadMetadata, isScopeError, uploadVideo, UPLOAD_COST } = require('./src/lib/upload');
+const { validateUploadForm, buildUploadMetadata, isScopeError, uploadVideo, uploadThumbnail, validateThumbnailFile, normalizeTags, uploadTotalCost, UPLOAD_COST, THUMBNAIL_COST } = require('./src/lib/upload');
 const { buildAuthUrl, exchangeCode, refreshAccessToken } = require('./src/lib/oauth');
 
 const DRAFT_MAX_PAGES = 20; // <=1000 video saat hitung draft
@@ -319,8 +319,8 @@ function buildMenu() {
       submenu: [
         { label: 'Tentang BRINGAS MANAJEMENT', click: () => dialog.showMessageBox(mainWindow, {
           type: 'info',
-          title: 'BRINGAS MANAJEMENT v1.1.0',
-          message: 'BRINGAS MANAJEMENT v1.1.0 — baca + upload / jadwal.\n\nBaca banyak channel YouTube sekaligus, upload & jadwalkan video dari aplikasi.\nMonet di aplikasi ini hanya pelacak syarat angka YPP; status resmi ada di YouTube Studio > Earn.',
+          title: 'BRINGAS MANAJEMENT v1.1.2',
+          message: 'BRINGAS MANAJEMENT v1.1.2 — baca + upload / jadwal.\n\nBaca banyak channel YouTube sekaligus, upload & jadwalkan video dari aplikasi.\nMonet di aplikasi ini hanya pelacak syarat angka YPP; status resmi ada di YouTube Studio > Earn.',
         }) },
       ],
     },
@@ -397,9 +397,12 @@ function registerIpc() {
     return { ...out, matched };
   });
 
-  // Upload video ke channel yang dipilih (v2.2). Hanya jalan atas perintah eksplisit user.
+  // Upload video ke channel yang dipilih (v2.2 + v2.2.2: metadata lengkap + thumbnail).
+  // Hanya jalan atas perintah eksplisit user.
   ipcMain.handle('bringas:uploadVideo', async (_e, payload) => {
-    const { channelId, filePath, fileName, title, description, privacyStatus, publishAt } = payload || {};
+    const { channelId, filePath, fileName, title, description, privacyStatus, publishAt,
+      tags, categoryId, madeForKids, containsSyntheticMedia, defaultLanguage, defaultAudioLanguage,
+      license, embeddable, publicStatsViewable, thumbnailPath } = payload || {};
     const ch = store.getChannel(channelId);
     if (!ch) throw new Error('Channel tidak ditemukan.');
     const fs = require('fs');
@@ -410,15 +413,35 @@ function registerIpc() {
       throw new Error('File video tidak ditemukan. Pilih ulang file-nya.');
     }
     if (!stat.isFile() || stat.size <= 0) throw new Error('File video tidak valid (kosong / bukan file).');
+    // Thumbnail (opsional): validasi file di main juga (defense in depth).
+    let thumbStat = null;
+    if (thumbnailPath) {
+      try {
+        thumbStat = fs.statSync(thumbnailPath);
+      } catch {
+        throw new Error('File thumbnail tidak ditemukan. Pilih ulang file-nya.');
+      }
+      if (!thumbStat.isFile() || thumbStat.size <= 0) throw new Error('File thumbnail tidak valid (kosong / bukan file).');
+      const thumbCheck = validateThumbnailFile({ fileName: thumbnailPath, fileSize: thumbStat.size });
+      if (!thumbCheck.ok) throw new Error(thumbCheck.errors.join(' '));
+    }
+    const tagsNorm = normalizeTags(tags);
     const check = validateUploadForm({
       title, description, privacyStatus, publishAt, filePath, fileSize: stat.size,
+      tags: tagsNorm.tags, categoryId, madeForKids, containsSyntheticMedia,
+      defaultLanguage, defaultAudioLanguage, license, embeddable, publicStatsViewable,
     });
     if (!check.ok) throw new Error(check.errors.join(' '));
-    if (!quota.canSpend(UPLOAD_COST)) {
-      throw new Error(`Kuota tidak cukup untuk upload (butuh ~${UPLOAD_COST.toLocaleString('id-ID')} unit, sisa ${quota.remaining}). ${quota.resetLabel}.`);
+    const totalCost = uploadTotalCost(Boolean(thumbnailPath));
+    if (!quota.canSpend(totalCost)) {
+      throw new Error(`Kuota tidak cukup untuk upload (butuh ~${totalCost.toLocaleString('id-ID')} unit, sisa ${quota.remaining}). ${quota.resetLabel}.`);
     }
     const accessToken = await getAccessToken(channelId);
-    const metadata = buildUploadMetadata({ title, description, privacyStatus, publishAt });
+    const metadata = buildUploadMetadata({
+      title, description, privacyStatus, publishAt,
+      tags: tagsNorm.tags, categoryId, madeForKids, containsSyntheticMedia,
+      defaultLanguage, defaultAudioLanguage, license, embeddable, publicStatsViewable,
+    });
     const win = mainWindow;
     const onProgress = ({ uploaded, total }) => {
       if (win && !win.isDestroyed()) {
@@ -437,12 +460,26 @@ function registerIpc() {
       }
       throw e;
     }
-    // Sukses: catat kuota (hanya kalau video benar-benar ter-upload), lalu refresh channel.
+    // Sukses: catat kuota video (hanya kalau video benar-benar ter-upload).
     quota.record(UPLOAD_COST);
+    // Thumbnail: SETELAH video sukses. Gagal thumbnail = sukses parsial,
+    // video tetap ter-upload (jangan laporkan upload gagal).
+    let thumbnailOk = null;
+    let thumbnailError = null;
+    if (thumbnailPath) {
+      try {
+        await uploadThumbnail({ accessToken, videoId: result.videoId, filePath: thumbnailPath, fileSize: thumbStat.size });
+        quota.record(THUMBNAIL_COST);
+        thumbnailOk = true;
+      } catch (e) {
+        thumbnailOk = false;
+        thumbnailError = e.message || String(e);
+      }
+    }
     saveQuota();
     let snapshot = null;
     try { snapshot = await refreshOneChannel(channelId); } catch (e) { snapshot = { error: e.message }; }
-    return { videoId: result.videoId, url: result.url, fileName: fileName || '', quota: quota.toJSON(), snapshot };
+    return { videoId: result.videoId, url: result.url, fileName: fileName || '', quota: quota.toJSON(), snapshot, thumbnailOk, thumbnailError };
   });
 
   ipcMain.handle('bringas:setManualMonet', async (_e, channelId, value) => {

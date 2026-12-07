@@ -6,11 +6,21 @@ const os = require('node:os');
 const path = require('node:path');
 const {
   UPLOAD_COST,
+  THUMBNAIL_COST,
+  THUMBNAIL_MAX_BYTES,
+  TAG_MAX_TOTAL_CHARS,
   UPLOAD_INIT_URL,
+  YOUTUBE_CATEGORIES,
+  uploadTotalCost,
+  parseTags,
+  normalizeTags,
+  validateThumbnailFile,
+  validateThumbnailDims,
   validateUploadForm,
   buildUploadMetadata,
   isScopeError,
   uploadVideo,
+  uploadThumbnail,
 } = require('../src/lib/upload');
 
 const MB = 1024 * 1024;
@@ -324,4 +334,226 @@ test('uploadVideo: PUT 5xx di-retry sekali lalu berhasil', async (t) => {
   });
   assert.equal(out.videoId, 'RETRY123');
   assert.equal(calls.filter((c) => c.opts.method === 'PUT').length, 2);
+});
+
+// --- v2.2.2: tag ---
+
+test('parseTags: koma + spasi + kosong dibersihkan', () => {
+  assert.deepEqual(parseTags('a, b, c'), { tags: ['a', 'b', 'c'], totalChars: 3, truncated: false });
+  assert.deepEqual(parseTags('  a ,, b  ,'), { tags: ['a', 'b'], totalChars: 2, truncated: false });
+  assert.deepEqual(parseTags(''), { tags: [], totalChars: 0, truncated: false });
+  assert.deepEqual(parseTags(null), { tags: [], totalChars: 0, truncated: false });
+});
+
+test('parseTags: total >500 -> buang tag dari belakang + flag truncated', () => {
+  const r = parseTags(`${'x'.repeat(300)}, ${'y'.repeat(300)}`);
+  assert.deepEqual(r.tags, ['x'.repeat(300)]);
+  assert.equal(r.totalChars, 300);
+  assert.equal(r.truncated, true);
+});
+
+test('parseTags: total tepat 500 -> tidak truncated', () => {
+  const r = parseTags(`${'x'.repeat(250)}, ${'y'.repeat(250)}`);
+  assert.equal(r.truncated, false);
+  assert.equal(r.totalChars, 500);
+  assert.equal(r.tags.length, 2);
+});
+
+test('parseTags: satu tag >500 -> dibuang semua', () => {
+  const r = parseTags('x'.repeat(501));
+  assert.deepEqual(r.tags, []);
+  assert.equal(r.truncated, true);
+});
+
+test('normalizeTags: array kosong / bukan array -> kosong', () => {
+  assert.deepEqual(normalizeTags([]), { tags: [], totalChars: 0, truncated: false });
+  assert.deepEqual(normalizeTags(null), { tags: [], totalChars: 0, truncated: false });
+  assert.deepEqual(normalizeTags([' a ', '', 'b']), { tags: ['a', 'b'], totalChars: 2, truncated: false });
+});
+
+// --- v2.2.2: thumbnail ---
+
+test('validateThumbnailFile: jpg/png valid, gif ditolak, >50MB ditolak', () => {
+  assert.equal(validateThumbnailFile({ fileName: 'cover.jpg', fileSize: 1024 }).ok, true);
+  assert.equal(validateThumbnailFile({ fileName: 'cover.PNG', fileSize: 50 * 1024 * 1024 }).ok, true);
+  assert.equal(validateThumbnailFile({ fileName: 'cover.gif', fileSize: 1024 }).ok, false);
+  assert.equal(validateThumbnailFile({ fileName: 'cover.png', fileSize: 50 * 1024 * 1024 + 1 }).ok, false);
+  assert.equal(validateThumbnailFile({ fileName: 'cover.png', fileSize: 0 }).ok, false);
+  assert.equal(validateThumbnailFile({ fileName: 'cover', fileSize: 1024 }).ok, false);
+});
+
+test('validateThumbnailDims: 4K ideal, 720p ideal, lebar <640 / rasio salah -> peringatan', () => {
+  assert.deepEqual(validateThumbnailDims({ width: 3840, height: 2160 }), []);
+  assert.deepEqual(validateThumbnailDims({ width: 1280, height: 720 }), []);
+  assert.deepEqual(validateThumbnailDims({ width: 640, height: 360 }), []);
+  assert.equal(validateThumbnailDims({ width: 639, height: 360 }).length, 1);
+  assert.equal(validateThumbnailDims({ width: 1000, height: 1000 }).length, 1);
+  assert.equal(validateThumbnailDims({ width: 0, height: 0 }).length, 1);
+  assert.equal(validateThumbnailDims({}).length, 1);
+});
+
+// --- v2.2.2: metadata lengkap ---
+
+test('buildUploadMetadata: semua field baru terkirim', () => {
+  const m = buildUploadMetadata({
+    title: 'T', description: 'D', privacyStatus: 'public',
+    tags: ['rain', 'sleep'], categoryId: '10',
+    madeForKids: false, containsSyntheticMedia: true,
+    defaultLanguage: 'id', defaultAudioLanguage: 'en',
+    license: 'creativeCommon', embeddable: false, publicStatsViewable: true,
+  });
+  assert.deepEqual(m.snippet.tags, ['rain', 'sleep']);
+  assert.equal(m.snippet.categoryId, '10');
+  assert.equal(m.snippet.defaultLanguage, 'id');
+  assert.equal(m.snippet.defaultAudioLanguage, 'en');
+  assert.equal(m.status.license, 'creativeCommon');
+  assert.equal(m.status.embeddable, false);
+  assert.equal(m.status.publicStatsViewable, true);
+  assert.equal(m.status.madeForKids, false);
+  assert.equal(m.status.selfDeclaredMadeForKids, true);
+  assert.equal(m.status.containsSyntheticMedia, true);
+});
+
+test('buildUploadMetadata: madeForKids true + containsSyntheticMedia false eksplisit', () => {
+  const m = buildUploadMetadata({ title: 'T', privacyStatus: 'unlisted', madeForKids: true, containsSyntheticMedia: false });
+  assert.equal(m.status.madeForKids, true);
+  assert.equal(m.status.selfDeclaredMadeForKids, true);
+  assert.equal(m.status.containsSyntheticMedia, false);
+});
+
+test('buildUploadMetadata: tanpa field baru -> bentuk lama tidak berubah', () => {
+  const m = buildUploadMetadata({ title: 'T', description: 'D', privacyStatus: 'public' });
+  assert.deepEqual(m, { snippet: { title: 'T', description: 'D' }, status: { privacyStatus: 'public' } });
+});
+
+test('validateUploadForm: field baru tidak valid -> tidak ok', () => {
+  assert.equal(validateUploadForm(validForm({ tags: ['x'.repeat(501)] })).ok, false);
+  assert.equal(validateUploadForm(validForm({ categoryId: '99' })).ok, false);
+  assert.equal(validateUploadForm(validForm({ license: 'bogus' })).ok, false);
+  assert.equal(validateUploadForm(validForm({ defaultLanguage: 'fr' })).ok, false);
+  assert.equal(validateUploadForm(validForm({ madeForKids: 'yes' })).ok, false);
+  assert.equal(validateUploadForm(validForm({ containsSyntheticMedia: 1 })).ok, false);
+});
+
+test('validateUploadForm: field baru valid -> ok', () => {
+  const r = validateUploadForm(validForm({
+    tags: ['a', 'b'], categoryId: '10', madeForKids: false, containsSyntheticMedia: true,
+    defaultLanguage: 'id', defaultAudioLanguage: 'en', license: 'youtube', embeddable: true, publicStatsViewable: false,
+  }));
+  assert.equal(r.ok, true);
+});
+
+// --- v2.2.2: konstanta + biaya ---
+
+test('konstanta v2.2.2: THUMBNAIL_COST 50, maks 50MB, 15 kategori, total 1650', () => {
+  assert.equal(THUMBNAIL_COST, 50);
+  assert.equal(THUMBNAIL_MAX_BYTES, 50 * 1024 * 1024);
+  assert.equal(TAG_MAX_TOTAL_CHARS, 500);
+  assert.equal(YOUTUBE_CATEGORIES.length, 15);
+  assert.equal(YOUTUBE_CATEGORIES.find((c) => c.id === '10').label, 'Music');
+  assert.equal(uploadTotalCost(false), 1600);
+  assert.equal(uploadTotalCost(true), 1650);
+});
+
+// --- v2.2.2: uploadThumbnail ---
+
+function mockThumbFetch(handler) {
+  const calls = [];
+  const fetchFn = async (url, opts = {}) => {
+    calls.push({ url, opts });
+    return handler(url, opts, calls);
+  };
+  return { fetchFn, calls };
+}
+
+test('uploadThumbnail: sukses -> POST thumbnails/set + Content-Type png', async (t) => {
+  const filePath = tempFile(t, 'cover.png', 100);
+  const { fetchFn, calls } = mockThumbFetch(() => ({
+    ok: true, status: 200, headers: { get: () => null },
+    json: async () => ({ items: [{ maxres: { url: 'https://x/t.jpg' } }] }),
+  }));
+  const out = await uploadThumbnail({ accessToken: 'tok', videoId: 'VID123', filePath, fileSize: 100, fetchFn });
+  assert.ok(out.items);
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].url.startsWith('https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=VID123'));
+  assert.equal(calls[0].opts.method, 'POST');
+  assert.equal(calls[0].opts.headers.Authorization, 'Bearer tok');
+  assert.equal(calls[0].opts.headers['Content-Type'], 'image/png');
+  assert.equal(calls[0].opts.headers['Content-Length'], '100');
+  assert.ok(Buffer.isBuffer(calls[0].opts.body));
+  assert.equal(calls[0].opts.body.length, 100);
+});
+
+test('uploadThumbnail: MIME jpg dari ekstensi .jpg', async (t) => {
+  const filePath = tempFile(t, 'cover.jpg', 50);
+  const { fetchFn, calls } = mockThumbFetch(() => ({
+    ok: true, status: 200, headers: { get: () => null }, json: async () => ({}),
+  }));
+  await uploadThumbnail({ accessToken: 'tok', videoId: 'V1', filePath, fileSize: 50, fetchFn });
+  assert.equal(calls[0].opts.headers['Content-Type'], 'image/jpeg');
+});
+
+test('uploadThumbnail: 500 lalu 200 -> retry sekali, sukses', async (t) => {
+  const filePath = tempFile(t, 'cover.png', 10);
+  let n = 0;
+  const { fetchFn, calls } = mockThumbFetch(() => {
+    n += 1;
+    if (n === 1) return { ok: false, status: 500, headers: { get: () => null }, json: async () => ({ error: { message: 'backendError' } }) };
+    return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({}) };
+  });
+  await uploadThumbnail({ accessToken: 'tok', videoId: 'V1', filePath, fileSize: 10, fetchFn });
+  assert.equal(calls.length, 2);
+});
+
+test('uploadThumbnail: 404 lalu 200 -> retry sekali (video belum siap), sukses', async (t) => {
+  const filePath = tempFile(t, 'cover.png', 10);
+  let n = 0;
+  const { fetchFn, calls } = mockThumbFetch(() => {
+    n += 1;
+    if (n === 1) return { ok: false, status: 404, headers: { get: () => null }, json: async () => ({ error: { message: 'videoNotFound' } }) };
+    return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({}) };
+  });
+  await uploadThumbnail({ accessToken: 'tok', videoId: 'V1', filePath, fileSize: 10, fetchFn });
+  assert.equal(calls.length, 2);
+});
+
+test('uploadThumbnail: 400 -> throw sekali, tanpa retry', async (t) => {
+  const filePath = tempFile(t, 'cover.png', 10);
+  const { fetchFn, calls } = mockThumbFetch(() => ({
+    ok: false, status: 400, headers: { get: () => null },
+    json: async () => ({ error: { message: 'invalidThumbnail' } }),
+  }));
+  await assert.rejects(
+    () => uploadThumbnail({ accessToken: 'tok', videoId: 'V1', filePath, fileSize: 10, fetchFn }),
+    /invalidThumbnail/,
+  );
+  assert.equal(calls.length, 1);
+});
+
+test('uploadThumbnail: 403 insufficientPermissions -> throw, isScopeError true', async (t) => {
+  const filePath = tempFile(t, 'cover.png', 10);
+  const { fetchFn } = mockThumbFetch(() => ({
+    ok: false, status: 403, headers: { get: () => null },
+    json: async () => ({ error: { message: 'The request does not have sufficient permission' } }),
+  }));
+  let caught = null;
+  try {
+    await uploadThumbnail({ accessToken: 'tok', videoId: 'V1', filePath, fileSize: 10, fetchFn });
+  } catch (err) {
+    caught = err;
+  }
+  assert.ok(caught);
+  assert.equal(caught.status, 403);
+  assert.equal(isScopeError(caught), true);
+});
+
+test('uploadThumbnail: ekstensi gif -> throw sebelum fetch', async (t) => {
+  const filePath = tempFile(t, 'cover.gif', 10);
+  let called = 0;
+  const fetchFn = async () => { called += 1; return { ok: true, status: 200, json: async () => ({}) }; };
+  await assert.rejects(
+    () => uploadThumbnail({ accessToken: 'tok', videoId: 'V1', filePath, fileSize: 10, fetchFn }),
+    /JPG atau PNG/,
+  );
+  assert.equal(called, 0);
 });

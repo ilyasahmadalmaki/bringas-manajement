@@ -122,6 +122,14 @@ main { padding: 20px 24px 32px; }
 }
 .modal-card select:focus, .modal-card textarea:focus { border-color: var(--cyan); }
 .up-hint { color: var(--amber); font-size: 12px; line-height: 1.5; background: rgba(251,191,36,.08); border: 1px solid rgba(251,191,36,.35); border-radius: 8px; padding: 8px 10px; }
+/* v2.2.2: sub-judul + baris sejajar + checkbox di form upload. */
+.up-section { color: var(--cyan); font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; margin: 18px 0 4px; }
+.up-row { display: flex; gap: 12px; }
+.up-row label { flex: 1; min-width: 0; }
+.up-check { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
+.up-check span { line-height: 1.5; }
+.modal-card input[type="checkbox"] { display: inline-block; width: auto; margin: 2px 0 0; padding: 0; accent-color: var(--cyan); }
+.up-warn { color: var(--amber); font-size: 12px; line-height: 1.5; margin: -4px 0 4px; }
 .up-confirm { background: rgba(34,211,238,.07); border: 1px solid rgba(34,211,238,.35); border-radius: 8px; padding: 10px 12px; margin: 12px 0; }
 .up-confirm p { font-size: 13px; line-height: 1.5; margin: 0 0 10px; }
 .up-progress { height: 8px; background: var(--border); border-radius: 4px; overflow: hidden; margin: 12px 0 4px; }

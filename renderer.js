@@ -394,8 +394,73 @@ function cycleManualMonet(channelId) {
 
 // ---- Upload video (v2.2) ----
 const UPLOAD_COST_UNITS = 1600;
+const THUMBNAIL_COST_UNITS = 50;
+const TAG_MAX_TOTAL_CHARS = 500;
+/** Kategori standar YouTube (id -> label) — harus sama dengan src/lib/upload.js. */
+const YOUTUBE_CATEGORIES = [
+  { id: '1', label: 'Film & Animation' },
+  { id: '2', label: 'Autos & Vehicles' },
+  { id: '10', label: 'Music' },
+  { id: '15', label: 'Pets & Animals' },
+  { id: '17', label: 'Sports' },
+  { id: '19', label: 'Travel & Events' },
+  { id: '20', label: 'Gaming' },
+  { id: '22', label: 'People & Blogs' },
+  { id: '23', label: 'Comedy' },
+  { id: '24', label: 'Entertainment' },
+  { id: '25', label: 'News & Politics' },
+  { id: '26', label: 'Howto & Style' },
+  { id: '27', label: 'Education' },
+  { id: '28', label: 'Science & Technology' },
+  { id: '29', label: 'Nonprofits & Activism' },
+];
 let uploadFile = { path: '', name: '', size: 0 };
+let uploadThumb = null; // { path, name, size, width, height } atau null
 let uploadBusy = false;
+
+/** Label kategori dari id (fallback: id itu sendiri). */
+function categoryLabel(id) {
+  const found = YOUTUBE_CATEGORIES.find((c) => c.id === String(id));
+  return found ? found.label : String(id);
+}
+
+/**
+ * Parse tag mentah (string dipisah koma) jadi array bersih.
+ * Truncate: buang tag dari belakang sampai total <= 500 karakter.
+ * (Logika sama dengan parseTags di src/lib/upload.js — dijaga tes.)
+ */
+function parseTags(raw) {
+  const list = String(raw || '').split(',').map((t) => t.trim()).filter(Boolean);
+  let total = list.reduce((s, t) => s + t.length, 0);
+  let truncated = false;
+  const kept = [...list];
+  while (kept.length > 0 && total > TAG_MAX_TOTAL_CHARS) {
+    total -= kept.pop().length;
+    truncated = true;
+  }
+  return { tags: kept, totalChars: total, truncated };
+}
+
+/**
+ * Peringatan dimensi thumbnail (BUKAN error — file tetap bisa di-upload).
+ * Aturan YouTube 2026: rekomendasi 3840x2160 (4K) rasio 16:9, lebar min 640px.
+ * (Logika sama dengan validateThumbnailDims di src/lib/upload.js.)
+ */
+function thumbnailDimsWarnings(width, height) {
+  const warnings = [];
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    warnings.push('Dimensi thumbnail tidak bisa dibaca.');
+    return warnings;
+  }
+  if (width < 640) {
+    warnings.push('Lebar thumbnail ' + width + 'px — YouTube minta minimal 640px.');
+  }
+  const ratio = width / height;
+  if (Math.abs(ratio - 16 / 9) > 0.02) {
+    warnings.push('Rasio thumbnail bukan 16:9 — rekomendasi YouTube 3840×2160 (4K).');
+  }
+  return warnings;
+}
 
 function uploadQuotaRemaining() {
   const q = state.quota;
@@ -413,6 +478,21 @@ function openUploadModal() {
   $('upFileInfo').textContent = 'Belum ada file dipilih.';
   $('upTitle').value = '';
   $('upDesc').value = '';
+  $('upThumb').value = '';
+  $('upThumbInfo').textContent = 'Belum ada thumbnail dipilih. Rekomendasi YouTube: 3840×2160 (4K), rasio 16:9, lebar min 640px.';
+  setThumbWarn('', false);
+  $('upTags').value = '';
+  $('upTagsNote').textContent = '';
+  $('upTagsNote').classList.add('hidden');
+  $('upCategory').value = '10';
+  $('upLang').value = 'id';
+  $('upAudioLang').value = 'id';
+  $('upAI').checked = false;
+  $('upKids').value = 'false';
+  $('upKidsNote').classList.add('hidden');
+  $('upLicense').value = 'youtube';
+  $('upEmbed').checked = true;
+  $('upStats').checked = true;
   $('upPrivacy').value = 'unlisted';
   $('upPublishAtWrap').classList.add('hidden');
   $('upPublishAt').value = '';
@@ -423,13 +503,86 @@ function openUploadModal() {
   $('upProgressText').textContent = '';
   $('btnReauthUpload').classList.add('hidden');
   uploadFile = { path: '', name: '', size: 0 };
+  uploadThumb = null;
   updateUploadCost();
   updateUploadReadyHint();
   $('uploadModal').classList.remove('hidden');
 }
 
+function uploadTotalCostUnits() {
+  return UPLOAD_COST_UNITS + (uploadThumb ? THUMBNAIL_COST_UNITS : 0);
+}
+
 function updateUploadCost() {
-  $('upCost').textContent = `Biaya upload: ~${UPLOAD_COST_UNITS.toLocaleString('id-ID')} unit kuota (sisa hari ini: ${fmtNum(uploadQuotaRemaining())}).`;
+  const total = uploadTotalCostUnits();
+  const extra = uploadThumb ? ' (1.600 video + 50 thumbnail)' : '';
+  $('upCost').textContent = `Biaya upload: ~${total.toLocaleString('id-ID')} unit kuota${extra} (sisa hari ini: ${fmtNum(uploadQuotaRemaining())}).`;
+}
+
+/** Tampilkan/sembunyikan pesan peringatan thumbnail (amber) atau error (merah). */
+function setThumbWarn(msg, isError) {
+  const warn = $('upThumbWarn');
+  warn.textContent = msg || '';
+  warn.classList.toggle('hidden', !msg);
+  warn.classList.toggle('up-error', Boolean(msg && isError));
+  warn.classList.toggle('up-warn', Boolean(msg && !isError));
+}
+
+/** Parse tag dari input + tampilkan catatan (jumlah tag / pemotongan 500 karakter). */
+function updateTagsNote() {
+  const parsed = parseTags($('upTags').value);
+  const note = $('upTagsNote');
+  if (parsed.truncated) {
+    note.textContent = `Tag melebihi 500 karakter — dipotong jadi ${parsed.tags.length} tag (total ${parsed.totalChars} karakter). Tag yang dibuang tidak ikut ter-upload.`;
+    note.classList.remove('hidden');
+  } else if (parsed.tags.length > 0) {
+    note.textContent = `${parsed.tags.length} tag, total ${parsed.totalChars}/500 karakter.`;
+    note.classList.remove('hidden');
+  } else {
+    note.textContent = '';
+    note.classList.add('hidden');
+  }
+  return parsed;
+}
+
+/** Bersihkan pilihan thumbnail (dipakai saat file tidak valid / modal dibuka). */
+function clearThumbnail(msg) {
+  uploadThumb = null;
+  $('upThumb').value = '';
+  $('upThumbInfo').textContent = 'Belum ada thumbnail dipilih. Rekomendasi YouTube: 3840×2160 (4K), rasio 16:9, lebar min 640px.';
+  setThumbWarn(msg || '', Boolean(msg));
+  updateUploadCost();
+}
+
+/** Handler pilih file thumbnail: validasi format/ukuran, baca dimensi (peringatan saja). */
+function onThumbnailPicked() {
+  const f = $('upThumb').files && $('upThumb').files[0];
+  if (!f) { clearThumbnail(''); return; }
+  if (!/\.(jpg|jpeg|png)$/i.test(f.name || '')) { clearThumbnail('Thumbnail harus JPG atau PNG.'); return; }
+  if (!f.size || f.size <= 0) { clearThumbnail('Ukuran thumbnail harus lebih dari 0 byte.'); return; }
+  if (f.size > 50 * 1024 * 1024) { clearThumbnail('Thumbnail maksimal 50 MB.'); return; }
+  uploadThumb = { path: f.path || '', name: f.name || '', size: f.size || 0, width: 0, height: 0 };
+  $('upThumbInfo').textContent = `${uploadThumb.name} — ${fmtNum(uploadThumb.size)} byte`;
+  setThumbWarn('', false);
+  updateUploadCost();
+  // Baca dimensi (peringatan saja, bukan error) — hanya di browser asli.
+  try {
+    if (typeof Image === 'function' && typeof URL !== 'undefined' && URL.createObjectURL && typeof Blob !== 'undefined' && f instanceof Blob) {
+      const img = new Image();
+      img.onload = () => {
+        if (!uploadThumb || uploadThumb.name !== f.name) return;
+        uploadThumb.width = img.naturalWidth || img.width;
+        uploadThumb.height = img.naturalHeight || img.height;
+        const warns = thumbnailDimsWarnings(uploadThumb.width, uploadThumb.height);
+        if (warns.length) setThumbWarn(warns.join(' '), false);
+        $('upThumbInfo').textContent = `${uploadThumb.name} — ${fmtNum(uploadThumb.size)} byte — ${uploadThumb.width}×${uploadThumb.height}px`;
+      };
+      img.onerror = () => setThumbWarn('Dimensi thumbnail tidak bisa dibaca.', false);
+      img.src = URL.createObjectURL(f);
+    }
+  } catch (_) {
+    // Dimensi tidak terbaca — thumbnail tetap bisa dipakai (peringatan saja).
+  }
 }
 
 function updateUploadReadyHint() {
@@ -455,24 +608,38 @@ function validateUploadClient() {
   if (!title) errors.push('Judul wajib diisi.');
   else if (title.length > 100) errors.push('Judul maksimal 100 karakter.');
   if ($('upDesc').value.length > 5000) errors.push('Deskripsi maksimal 5000 karakter.');
+  const parsedTags = parseTags($('upTags').value);
+  if (parsedTags.totalChars > TAG_MAX_TOTAL_CHARS) errors.push('Total tag maksimal 500 karakter.');
+  if (!YOUTUBE_CATEGORIES.some((c) => c.id === $('upCategory').value)) errors.push('Kategori tidak dikenal.');
+  if (uploadThumb) {
+    if (!/\.(jpg|jpeg|png)$/i.test(uploadThumb.name || '')) errors.push('Thumbnail harus JPG atau PNG.');
+    if (!uploadThumb.size || uploadThumb.size > 50 * 1024 * 1024) errors.push('Thumbnail maksimal 50 MB.');
+  }
   const privacy = $('upPrivacy').value;
   if (privacy === 'scheduled') {
     const v = $('upPublishAt').value;
     if (!v) errors.push('Tanggal + jam publish wajib diisi untuk video terjadwal.');
     else if (Number.isNaN(Date.parse(v)) || Date.parse(v) <= Date.now()) errors.push('Tanggal publish harus di masa depan.');
   }
-  if (uploadQuotaRemaining() < UPLOAD_COST_UNITS) errors.push(`Kuota tidak cukup (butuh ~${UPLOAD_COST_UNITS.toLocaleString('id-ID')} unit, sisa ${fmtNum(uploadQuotaRemaining())}).`);
+  const totalCost = uploadTotalCostUnits();
+  if (uploadQuotaRemaining() < totalCost) errors.push(`Kuota tidak cukup (butuh ~${totalCost.toLocaleString('id-ID')} unit, sisa ${fmtNum(uploadQuotaRemaining())}).`);
   return errors;
 }
 
 function doUploadStart() {
   // Langkah 1: validasi -> tampilkan ringkasan + minta konfirmasi eksplisit.
+  updateTagsNote();
   const errors = validateUploadClient();
   if (errors.length) { uploadShowError(errors.join(' ')); return; }
   const ch = state.channels.find((c) => c.channelId === $('upChannel').value);
   const privacy = $('upPrivacy').value;
   const pubText = privacy === 'scheduled' ? `Terjadwal: ${$('upPublishAt').value.replace('T', ' ')} WIB` : $('upPrivacy').selectedOptions[0].textContent;
-  $('upConfirmText').innerHTML = `Upload <strong>${escapeHtml(uploadFile.name)}</strong> (${fmtNum(uploadFile.size)} byte) ke channel <strong>${escapeHtml(maskName(ch ? ch.title : ''))}</strong> — <strong>${escapeHtml($('upTitle').value.trim())}</strong> (${escapeHtml(pubText)}). Biaya ~${UPLOAD_COST_UNITS.toLocaleString('id-ID')} unit kuota.`;
+  const parsedTags = parseTags($('upTags').value);
+  const thumbText = uploadThumb ? ` + thumbnail “${escapeHtml(uploadThumb.name)}”` : '';
+  const kidsText = $('upKids').value === 'true' ? ' · Dibuat untuk anak-anak' : '';
+  const aiText = $('upAI').checked ? ' · Konten AI' : '';
+  const totalCost = uploadTotalCostUnits();
+  $('upConfirmText').innerHTML = `Upload <strong>${escapeHtml(uploadFile.name)}</strong> (${fmtNum(uploadFile.size)} byte) ke channel <strong>${escapeHtml(maskName(ch ? ch.title : ''))}</strong> — <strong>${escapeHtml($('upTitle').value.trim())}</strong> (${escapeHtml(pubText)}). Kategori: ${escapeHtml(categoryLabel($('upCategory').value))}${parsedTags.tags.length ? ` · ${parsedTags.tags.length} tag` : ''}${thumbText}${kidsText}${aiText}. Biaya ~${totalCost.toLocaleString('id-ID')} unit kuota.`;
   $('upConfirmBox').classList.remove('hidden');
   $('upResult').innerHTML = '';
 }
@@ -481,6 +648,7 @@ async function doUploadConfirm() {
   if (uploadBusy) return;
   const channelId = $('upChannel').value;
   const privacy = $('upPrivacy').value;
+  const parsedTags = parseTags($('upTags').value);
   const payload = {
     channelId,
     filePath: uploadFile.path,
@@ -489,6 +657,16 @@ async function doUploadConfirm() {
     description: $('upDesc').value,
     privacyStatus: privacy,
     publishAt: privacy === 'scheduled' ? new Date($('upPublishAt').value).toISOString() : undefined,
+    tags: parsedTags.tags,
+    categoryId: $('upCategory').value,
+    madeForKids: $('upKids').value === 'true',
+    containsSyntheticMedia: Boolean($('upAI').checked),
+    defaultLanguage: $('upLang').value,
+    defaultAudioLanguage: $('upAudioLang').value,
+    license: $('upLicense').value,
+    embeddable: Boolean($('upEmbed').checked),
+    publicStatsViewable: Boolean($('upStats').checked),
+    thumbnailPath: uploadThumb ? uploadThumb.path : undefined,
   };
   uploadBusy = true;
   $('btnConfirmUpload').disabled = true;
@@ -502,7 +680,15 @@ async function doUploadConfirm() {
     const out = await window.bringas.uploadVideo(payload);
     $('upProgressFill').style.width = '100%';
     $('upProgressText').textContent = 'Selesai ✓';
-    uploadShowOk(`<p class="up-ok">Upload berhasil! Video ID: <strong>${escapeHtml(out.videoId)}</strong></p><p><a href="${escapeHtml(out.url)}" target="_blank" rel="noreferrer">Buka di YouTube ↗</a></p><p class="muted">Data channel sudah di-refresh (draft/terjadwal ikut ke-update).</p>`);
+    let extra = '<p class="muted">Data channel sudah di-refresh (draft/terjadwal ikut ke-update).</p>';
+    if (uploadThumb) {
+      if (out.thumbnailOk) extra = '<p class="up-ok">Thumbnail terpasang ✓</p>' + extra;
+      else extra = `<p class="up-error">Video ter-upload, tapi thumbnail gagal: ${escapeHtml(out.thumbnailError || 'error tidak diketahui')} — pasang manual di YouTube Studio.</p>` + extra;
+    }
+    if (payload.containsSyntheticMedia) {
+      extra += '<p class="muted">Penanda konten AI/altered sudah dikirim ke YouTube (containsSyntheticMedia).</p>';
+    }
+    uploadShowOk(`<p class="up-ok">Upload berhasil! Video ID: <strong>${escapeHtml(out.videoId)}</strong></p><p><a href="${escapeHtml(out.url)}" target="_blank" rel="noreferrer">Buka di YouTube ↗</a></p>${extra}`);
     state = await window.bringas.getState();
     renderAll();
     setStatus(`Upload selesai: ${out.videoId}`);
@@ -601,6 +787,11 @@ $('upFile').addEventListener('change', () => {
 });
 $('upPrivacy').addEventListener('change', () => {
   $('upPublishAtWrap').classList.toggle('hidden', $('upPrivacy').value !== 'scheduled');
+});
+$('upThumb').addEventListener('change', onThumbnailPicked);
+$('upTags').addEventListener('input', updateTagsNote);
+$('upKids').addEventListener('change', () => {
+  $('upKidsNote').classList.toggle('hidden', $('upKids').value !== 'true');
 });
 $('btnDoUpload').addEventListener('click', doUploadStart);
 $('btnConfirmUpload').addEventListener('click', doUploadConfirm);

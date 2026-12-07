@@ -10,7 +10,7 @@
 <header class="topbar">
   <div class="brand">
     <span class="logo">BRINGAS <span class="logo-accent">MANAJEMENT</span></span>
-    <span class="tagline">Desktop v1.1.1 &middot; baca + upload / jadwal</span>
+    <span class="tagline">Desktop v1.1.2 &middot; baca + upload / jadwal</span>
   </div>
   <div class="top-stats">
     <div class="stat" title="Kuota YouTube Data API hari ini (reset 00:00 Pacific)">
@@ -116,6 +116,66 @@
     <label>Deskripsi (opsional, maks 5000 karakter)
       <textarea id="upDesc" rows="2" maxlength="5000" placeholder="Deskripsi video"></textarea>
     </label>
+    <p class="up-section">Metadata</p>
+    <label>Thumbnail (opsional, JPG/PNG, maks 50 MB, 3840×2160)
+      <input id="upThumb" type="file" accept="image/jpeg,image/png,.jpg,.jpeg,.png">
+    </label>
+    <p id="upThumbInfo" class="modal-note">Belum ada thumbnail dipilih. Rekomendasi YouTube: 3840×2160 (4K), rasio 16:9, lebar min 640px.</p>
+    <p id="upThumbWarn" class="up-warn hidden"></p>
+    <label>Tag (opsional, pisah dengan koma, total maks 500 karakter)
+      <input id="upTags" type="text" placeholder="tag1, tag2, tag3" autocomplete="off">
+    </label>
+    <p id="upTagsNote" class="modal-note hidden"></p>
+    <label>Kategori
+      <select id="upCategory">
+        <option value="1">Film &amp; Animation</option>
+        <option value="2">Autos &amp; Vehicles</option>
+        <option value="10" selected>Music</option>
+        <option value="15">Pets &amp; Animals</option>
+        <option value="17">Sports</option>
+        <option value="19">Travel &amp; Events</option>
+        <option value="20">Gaming</option>
+        <option value="22">People &amp; Blogs</option>
+        <option value="23">Comedy</option>
+        <option value="24">Entertainment</option>
+        <option value="25">News &amp; Politics</option>
+        <option value="26">Howto &amp; Style</option>
+        <option value="27">Education</option>
+        <option value="28">Science &amp; Technology</option>
+        <option value="29">Nonprofits &amp; Activism</option>
+      </select>
+    </label>
+    <div class="up-row">
+      <label>Bahasa video
+        <select id="upLang">
+          <option value="id" selected>Indonesia</option>
+          <option value="en">English</option>
+        </select>
+      </label>
+      <label>Bahasa audio
+        <select id="upAudioLang">
+          <option value="id" selected>Indonesia</option>
+          <option value="en">English</option>
+        </select>
+      </label>
+    </div>
+    <p class="up-section">Pengaturan &amp; pengungkapan</p>
+    <label class="up-check"><input id="upAI" type="checkbox"> <span>Video ini mengandung konten AI / diubah <span class="modal-note">(altered or synthetic — mis. orang asli dibuat berkata/melakukan hal yang tidak terjadi, rekaman diubah, atau adegan realistis yang tidak pernah terjadi)</span></span></label>
+    <label>Dibuat untuk anak-anak
+      <select id="upKids">
+        <option value="false" selected>Bukan untuk anak-anak</option>
+        <option value="true">Dibuat untuk anak-anak</option>
+      </select>
+    </label>
+    <p id="upKidsNote" class="modal-note hidden">Video untuk anak-anak: komentar, notifikasi, dan fitur lain dibatasi YouTube.</p>
+    <label>Lisensi
+      <select id="upLicense">
+        <option value="youtube" selected>Lisensi YouTube standar</option>
+        <option value="creativeCommon">Creative Commons</option>
+      </select>
+    </label>
+    <label class="up-check"><input id="upEmbed" type="checkbox" checked> <span>Izinkan embed (video bisa diputar di situs lain)</span></label>
+    <label class="up-check"><input id="upStats" type="checkbox" checked> <span>Statistik publik terlihat</span></label>
     <label>Privasi
       <select id="upPrivacy">
         <option value="unlisted" selected>Unlisted (tidak publik, bisa dibuka lewat link)</option>
