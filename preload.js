@@ -12,11 +12,13 @@ contextBridge.exposeInMainWorld('bringas', {
   refreshOne: (channelId) => ipcRenderer.invoke('bringas:refreshOne', channelId),
   removeChannel: (channelId) => ipcRenderer.invoke('bringas:removeChannel', channelId),
   setManualMonet: (channelId, value) => ipcRenderer.invoke('bringas:setManualMonet', channelId, value),
+  uploadVideo: (payload) => ipcRenderer.invoke('bringas:uploadVideo', payload),
+  reauthChannel: (channelId) => ipcRenderer.invoke('bringas:reauthChannel', channelId),
   getSettings: () => ipcRenderer.invoke('bringas:getSettings'),
   saveSettings: (patch) => ipcRenderer.invoke('bringas:saveSettings', patch),
   exportCsv: () => ipcRenderer.invoke('bringas:exportCsv'),
   on: (channel, fn) => {
-    const allowed = ['bringas:refresh-all', 'bringas:export-csv', 'bringas:add-channel', 'bringas:open-settings', 'bringas:auto-refreshed', 'bringas:auto-refresh-failed'];
+    const allowed = ['bringas:refresh-all', 'bringas:export-csv', 'bringas:add-channel', 'bringas:open-settings', 'bringas:auto-refreshed', 'bringas:auto-refresh-failed', 'bringas:upload-progress'];
     if (!allowed.includes(channel)) return () => {};
     const listener = (_e, ...args) => fn(...args);
     ipcRenderer.on(channel, listener);

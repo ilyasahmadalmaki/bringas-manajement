@@ -146,6 +146,10 @@ Setelah langkah ini selesai, Anda bisa tambah channel (§4).
 
 Tidak ada scope `youtube.upload` di v1 — reader tidak butuh izin upload.
 
+### Upload video (v2.2)
+
+Tombol **⬆ Upload Video** mengunggah video langsung ke channel yang dipilih (judul, deskripsi, privasi Publik/Unlisted/Private/Terjadwal + tanggal-jam publish, dengan konfirmasi eksplisit dan progress). Scope baru: `https://www.googleapis.com/auth/youtube.upload`. **Token lama tidak punya scope ini** — tiap channel yang ditambahkan sebelum v2.2 harus **login ulang sekali** (tombol "Login Ulang" di form upload, atau Tambah Channel lagi dengan akun pemilik channel itu); token baru otomatis membawa scope upload. Biaya: **~1.600 unit kuota per upload** (ditampilkan di form sebelum upload; upload ditolak kalau sisa kuota tidak cukup). `youtube.upload` adalah scope sensitif: di status **Testing** upload jalan untuk Test users; untuk pemakaian publik perlu verifikasi Google.
+
 ---
 
 ## 3. Cara jalanin (di PC)

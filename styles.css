@@ -105,6 +105,30 @@ main { padding: 20px 24px 32px; }
 .badge-cache { color: var(--amber); border-color: var(--amber); }
 .badge-fresh { color: var(--green); border-color: var(--green); }
 .badge-err { color: var(--red); border-color: var(--red); }
+.badge-due { color: var(--magenta); border-color: var(--magenta); background: rgba(244,114,182,.12); }
+/* Bar progress YPP (v2.2) */
+.ypp-line { display: block; text-align: left; font-weight: 400; margin: 2px 0; }
+.ypp-bar { display: block; height: 6px; background: var(--border); border-radius: 3px; overflow: hidden; margin-top: 3px; }
+.ypp-fill { display: block; height: 100%; background: var(--cyan); }
+.ypp-fill.ypp-done { background: var(--green); }
+.ypp-done-text { color: var(--green); font-weight: 700; font-size: 11px; }
+/* Modal upload (v2.2) */
+.hidden { display: none; }
+.modal-card select, .modal-card textarea {
+  display: block; width: 100%; margin-top: 5px;
+  background: var(--bg2); border: 1px solid var(--border-soft); border-radius: 10px;
+  color: var(--text); padding: 9px 10px; font-size: 14px; outline: none;
+  font-family: inherit;
+}
+.modal-card select:focus, .modal-card textarea:focus { border-color: var(--cyan); }
+.up-hint { color: var(--amber); font-size: 12px; line-height: 1.5; background: rgba(251,191,36,.08); border: 1px solid rgba(251,191,36,.35); border-radius: 8px; padding: 8px 10px; }
+.up-confirm { background: rgba(34,211,238,.07); border: 1px solid rgba(34,211,238,.35); border-radius: 8px; padding: 10px 12px; margin: 12px 0; }
+.up-confirm p { font-size: 13px; line-height: 1.5; margin: 0 0 10px; }
+.up-progress { height: 8px; background: var(--border); border-radius: 4px; overflow: hidden; margin: 12px 0 4px; }
+.up-progress-fill { display: block; height: 100%; background: var(--cyan); width: 0%; transition: width .2s; }
+.up-error { color: var(--red); font-size: 13px; line-height: 1.5; }
+.up-ok { color: var(--green); font-size: 13px; line-height: 1.5; }
+#upResult a { color: var(--cyan); }
 .monet-toggle { margin-left: 6px; font-size: 11px; padding: 2px 7px; }
 .detail {
   margin-top: 20px; border: 1px solid rgba(34,211,238,.28); border-radius: 12px;

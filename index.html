@@ -10,7 +10,7 @@
 <header class="topbar">
   <div class="brand">
     <span class="logo">BRINGAS <span class="logo-accent">MANAJEMENT</span></span>
-    <span class="tagline">Reader Desktop v1 &middot; read-only &middot; tanpa upload / live</span>
+    <span class="tagline">Desktop v1.1 &middot; baca + upload / jadwal</span>
   </div>
   <div class="top-stats">
     <div class="stat" title="Kuota YouTube Data API hari ini (reset 00:00 Pacific)">
@@ -27,6 +27,7 @@
   <div class="top-actions">
     <button id="btnRefreshAll" class="btn btn-primary" title="Refresh semua channel (F5)">⟳ Refresh Semua</button>
     <button id="btnAddChannel" class="btn btn-accent">+ Tambah Channel</button>
+    <button id="btnUpload" class="btn btn-primary" title="Upload video ke channel (1.600 unit kuota)">⬆ Upload Video</button>
     <button id="btnExport" class="btn">Export CSV</button>
     <button id="btnSettings" class="btn">⚙ Settings</button>
   </div>
@@ -83,6 +84,54 @@
     <div class="modal-actions">
       <button id="btnConfirmRemove" class="btn btn-danger">Hapus</button>
       <button id="btnCancelRemove" class="btn">Batal</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal upload video (v2.2) -->
+<div id="uploadModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="uploadTitle">
+  <div class="modal-card">
+    <h2 id="uploadTitle">Upload Video</h2>
+    <p class="modal-note">Upload langsung ke channel YouTube yang terhubung. Hanya jalan atas perintah eksplisit kamu — tidak ada auto-upload.</p>
+    <label>Channel tujuan
+      <select id="upChannel"></select>
+    </label>
+    <p id="upReadyHint" class="up-hint hidden"></p>
+    <label>File video
+      <input id="upFile" type="file" accept="video/*">
+    </label>
+    <p id="upFileInfo" class="modal-note">Belum ada file dipilih.</p>
+    <label>Judul (maks 100 karakter)
+      <input id="upTitle" type="text" maxlength="100" placeholder="Judul video" autocomplete="off">
+    </label>
+    <label>Deskripsi (opsional, maks 5000 karakter)
+      <textarea id="upDesc" rows="3" maxlength="5000" placeholder="Deskripsi video"></textarea>
+    </label>
+    <label>Privasi
+      <select id="upPrivacy">
+        <option value="unlisted" selected>Unlisted (tidak publik, bisa dibuka lewat link)</option>
+        <option value="public">Publik</option>
+        <option value="private">Private (hanya kamu)</option>
+        <option value="scheduled">Terjadwal</option>
+      </select>
+    </label>
+    <label id="upPublishAtWrap" class="hidden">Tanggal + jam publish (WIB)
+      <input id="upPublishAt" type="datetime-local">
+    </label>
+    <p id="upCost" class="modal-note"></p>
+    <div id="upConfirmBox" class="up-confirm hidden">
+      <p id="upConfirmText"></p>
+      <button id="btnConfirmUpload" class="btn btn-primary">✓ Ya, Upload Sekarang</button>
+    </div>
+    <div id="upProgressWrap" class="hidden">
+      <div class="up-progress"><div id="upProgressFill" class="up-progress-fill" style="width:0%"></div></div>
+      <p id="upProgressText" class="modal-note"></p>
+    </div>
+    <div id="upResult"></div>
+    <div class="modal-actions">
+      <button id="btnReauthUpload" class="btn btn-accent hidden">Login Ulang (aktifkan upload)</button>
+      <button id="btnDoUpload" class="btn btn-primary">Upload</button>
+      <button id="btnCancelUpload" class="btn">Tutup</button>
     </div>
   </div>
 </div>

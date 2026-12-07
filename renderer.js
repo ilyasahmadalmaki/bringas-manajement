@@ -4,17 +4,21 @@
 
 const $ = (id) => document.getElementById(id);
 
-let state = { channels: [], cache: {}, settings: {}, quota: null, quotaResetLabel: '', lastRefreshAt: null };
-let sortKey = 'title';
-let sortDir = 1; // 1 naik, -1 turun
+let state = { channels: [], cache: {}, history: {}, rotation: null, trends: {}, settings: {}, quota: null, quotaResetLabel: '', lastRefreshAt: null };
+let sortKey = 'idle'; // v2.2: urutan default = paling lama tidak upload publik dulu
+let sortDir = -1; // -1 = idle terbesar dulu
 let selectedChannelId = null;
 let pendingRemoveId = null;
 
-const MONET_LABEL = {
-  'kemungkinan-monet': 'Kemungkinan monet',
-  'belum-ada-sinyal': 'Belum ada sinyal',
-  'tidak-cukup-data': 'Tidak cukup data',
+// Label badge YPP (v2.2 — ganti logika estimasi lama).
+const YPP_LABEL = {
+  siap: 'SYARAT TERPENUHI',
+  proses: 'Proses',
+  'manual-monet': 'Monet (manual)',
+  'manual-belum': 'Belum (manual)',
 };
+const YPP_SUBS_TARGET = 1000;
+const YPP_HOURS_TARGET = 4000;
 
 function fmtNum(n) {
   if (n === null || n === undefined || n === '') return '—';
@@ -24,6 +28,40 @@ function fmtNum(n) {
 function fmtHours(h) {
   if (h === null || h === undefined || h === '') return '—';
   return `${Number(h).toLocaleString('id-ID', { maximumFractionDigits: 1 })} jam`;
+}
+
+/** Angka 1 desimal tanpa satuan (untuk baris YPP "9.332,8 / 4.000"). */
+function fmtNum1(n) {
+  if (n === null || n === undefined || n === '') return '—';
+  return Number(n).toLocaleString('id-ID', { maximumFractionDigits: 1 });
+}
+
+/**
+ * Normalisasi data monet snapshot ke bentuk YPP (tahan cache lama v2.1:
+ * cache lama tidak punya monet.subs/hours/display — hitung dari angka mentah).
+ */
+function yppView(d) {
+  if (!d || !d.monet) return null;
+  const m = d.monet;
+  const subsVal = m.subs ? m.subs.value : d.subscriberCount;
+  const hoursVal = m.hours ? m.hours.value : (d.watch365 ? d.watch365.hours : 0);
+  const subsMet = (Number(subsVal) || 0) >= YPP_SUBS_TARGET;
+  const hoursMet = (Number(hoursVal) || 0) >= YPP_HOURS_TARGET;
+  const ready = subsMet && hoursMet;
+  const auto = ready ? 'siap' : 'proses';
+  const display = m.display
+    || (m.manual === 'monet' ? 'manual-monet' : m.manual === 'belum' ? 'manual-belum' : auto);
+  return {
+    subs: { value: Number(subsVal) || 0, target: YPP_SUBS_TARGET, met: subsMet },
+    hours: { value: Number(hoursVal) || 0, target: YPP_HOURS_TARGET, met: hoursMet },
+    ready, display, manual: m.manual || null,
+  };
+}
+
+/** Bar progress YPP (persen dibatasi 0-100). */
+function yppBar(value, target, done) {
+  const pct = Math.max(0, Math.min(100, Math.round((Number(value) || 0) / target * 100)));
+  return `<span class="ypp-bar"><span class="ypp-fill${done ? ' ypp-done' : ''}" style="width:${pct}%"></span></span>`;
 }
 
 function fmtWIB(iso) {
@@ -90,6 +128,10 @@ function sortValue(ch, key) {
   const d = snapshotOf(ch.channelId);
   switch (key) {
     case 'title': return (ch.title || '').toLowerCase();
+    case 'idle': {
+      const f = state.rotation && state.rotation.flags ? state.rotation.flags[ch.channelId] : null;
+      return f && f.idleDays !== null && f.idleDays !== undefined ? f.idleDays : -1;
+    }
     case 'videoCount': return d ? d.videoCount : -1;
     case 'latestPublic': return d && d.latestPublic ? d.latestPublic.publishedAt : '';
     case 'draft': return d ? d.drafts.draft : -1;
@@ -135,10 +177,36 @@ function renderCards() {
   grid.innerHTML = rows.map((ch) => {
     const d = snapshotOf(ch.channelId);
     const cacheEntry = state.cache[ch.channelId];
-    const monet = d ? d.monet : null;
-    const monetCls = !monet ? 'badge-nodata'
-      : monet.status === 'kemungkinan-monet' ? 'badge-monet'
-      : monet.status === 'belum-ada-sinyal' ? 'badge-belum' : 'badge-nodata';
+    // v2.2: rotasi — giliran hari ini + diam > 7 hari (dari state.rotation kiriman main).
+    const rot = state.rotation && state.rotation.flags ? state.rotation.flags[ch.channelId] : null;
+    const idle = rot ? rot.idleDays : null;
+    const isDue = Boolean(rot && rot.isDue);
+    const stale = Boolean(rot && rot.stale);
+    const idleSub = idle === null ? ''
+      : idle === 0 ? '<span class="card-sub">Hari ini</span>'
+      : stale ? `<span class="card-sub warn">Diam ${idle} hari ⚠️</span>`
+      : `<span class="card-sub">${idle} hari lalu</span>`;
+    const dueBadge = isDue ? '<span class="badge badge-due">GILIRAN HARI INI</span>' : '';
+    // v2.2: stok video = draft + terjadwal; < 12 video -> peringatan.
+    const stock = d && d.drafts ? (d.drafts.draft || 0) + (typeof d.drafts.scheduled === 'number' ? d.drafts.scheduled : 0) : null;
+    const stockLow = stock !== null && stock < 12;
+    const stockCell = stock === null ? '—'
+      : `${fmtNum(stock)} video${d ? `<span class="card-sub">${d.drafts.draft} draft · ${typeof d.drafts.scheduled === 'number' ? d.drafts.scheduled : 0} terjadwal</span>` : ''}${stockLow ? ' <span class="warn" title="Stok di bawah 12 video (~2 hari upload)">⚠️ Stok menipis</span>' : ''}`;
+    // v2.2: tren 7 hari (dari state.trends kiriman main).
+    const trend = state.trends ? state.trends[ch.channelId] : null;
+    const trendCell = !trend || !trend.hasBaseline ? '<span class="muted">mulai tercatat</span>'
+      : `${trend.subsDelta >= 0 ? '▲' : '▼'} ${trend.subsDelta >= 0 ? '+' : ''}${fmtNum(trend.subsDelta)} subs · ${trend.hoursDelta >= 0 ? '▲' : '▼'} ${trend.hoursDelta >= 0 ? '+' : ''}${fmtNum1(trend.hoursDelta)} jam / ${trend.daysSpan} hari`;
+    // v2.2: pelacak syarat YPP (ganti logika estimasi lama).
+    const ypp = yppView(d);
+    const yppBadgeCls = !ypp ? 'badge-nodata'
+      : (ypp.display === 'siap' || ypp.display === 'manual-monet') ? 'badge-monet' : 'badge-belum';
+    const manualBtn = ypp
+      ? `<button class="btn btn-small monet-toggle" data-monet="${escapeHtml(ch.channelId)}" title="Override manual: klik untuk ganti Otomatis → Monet → Belum">${ypp.manual ? 'Manual: ' + (ypp.manual === 'monet' ? 'Monet' : 'Belum') : 'Otomatis'}</button>`
+      : '';
+    const yppBlock = !ypp ? '—' : `
+      <span class="ypp-line">Subs ${fmtNum(ypp.subs.value)} / ${fmtNum(ypp.subs.target)}${ypp.subs.met ? ' <span class="ypp-done-text">✓ TERPENUHI</span>' : ''}${yppBar(ypp.subs.value, ypp.subs.target, ypp.subs.met)}</span>
+      <span class="ypp-line">Jam ${fmtNum1(ypp.hours.value)} / ${fmtNum(ypp.hours.target)}${ypp.hours.met ? ' <span class="ypp-done-text">✓ TERPENUHI</span>' : ''}${yppBar(ypp.hours.value, ypp.hours.target, ypp.hours.met)}</span>
+      <span class="badge ${yppBadgeCls}">${YPP_LABEL[ypp.display] || ypp.display}</span>${manualBtn}`;
     const statusBadge = !d ? '<span class="badge badge-nodata">Belum di-refresh</span>'
       : cacheEntry && cacheEntry.isCache && d.isCache !== false
         ? '<span class="badge badge-cache">Cache</span>'
@@ -152,19 +220,18 @@ function renderCards() {
     // v2.1: terjadwal — fallback 0 / '—' untuk snapshot lama tanpa field ini.
     const schedCount = d && d.drafts && typeof d.drafts.scheduled === 'number' ? d.drafts.scheduled : 0;
     const schedLast = d && d.drafts ? d.drafts.lastScheduled : null;
-    const manualBtn = monet
-      ? `<button class="btn btn-small monet-toggle" data-monet="${escapeHtml(ch.channelId)}" title="Override manual: klik untuk ganti Otomatis → Monet → Belum">${monet.manual ? 'Manual: ' + (monet.manual === 'monet' ? 'Monet' : 'Belum') : 'Otomatis'}</button>`
-      : '';
     return `<article data-channel="${escapeHtml(ch.channelId)}" class="channel-card${selectedChannelId === ch.channelId ? ' selected' : ''}">
-      <div class="card-head">${avatarHtml(ch, d)}<strong>${escapeHtml(maskName(ch.title))}</strong>${statusBadge}</div>
+      <div class="card-head">${avatarHtml(ch, d)}<strong>${escapeHtml(maskName(ch.title))}</strong>${dueBadge}${statusBadge}</div>
       <div class="card-row"><span class="card-label">Video Upload</span><span class="card-value">${d ? fmtNum(d.videoCount) : '—'}</span></div>
-      <div class="card-row"><span class="card-label">Terakhir Publik</span><span class="card-value">${latest}</span></div>
+      <div class="card-row"><span class="card-label">Terakhir Publik</span><span class="card-value">${latest}${idleSub}</span></div>
       <div class="card-row"><span class="card-label">Draft</span><span class="card-value">${d ? fmtNum(d.drafts.draft) : '—'}${d ? `<span class="card-sub">${d.drafts.private} private · ${d.drafts.unlisted} unlisted</span>` : ''}</span></div>
       <div class="card-row"><span class="card-label">Terjadwal</span><span class="card-value">${d ? fmtNum(schedCount) : '—'}${d ? `<span class="card-sub">terakhir ${schedLast ? fmtWIB(schedLast) : '—'}</span>` : ''}</span></div>
+      <div class="card-row"><span class="card-label">Stok Video</span><span class="card-value">${stockCell}</span></div>
       <div class="card-row"><span class="card-label">Subscriber</span><span class="card-value">${d ? fmtNum(d.subscriberCount) : '—'}</span></div>
       <div class="card-row"><span class="card-label">Jam Tayang 28h</span><span class="card-value">${watchCell(d ? d.watch28.hours : null)}</span></div>
       <div class="card-row"><span class="card-label">Jam Tayang 12bln</span><span class="card-value">${watchCell(d ? d.watch365.hours : null)}</span></div>
-      <div class="card-row"><span class="card-label">Monet (perkiraan)</span><span class="card-value">${monet ? `<span class="badge ${monetCls}">${MONET_LABEL[monet.status] || monet.status}</span>${manualBtn}` : '—'}</span></div>
+      <div class="card-row"><span class="card-label">Tren 7 Hari</span><span class="card-value">${trendCell}</span></div>
+      <div class="card-row"><span class="card-label">Monetisasi (YPP)</span><span class="card-value">${yppBlock}</span></div>
       <div class="card-actions">
         <button class="btn btn-small" data-refresh="${escapeHtml(ch.channelId)}">⟳ Refresh</button>
         <button class="btn btn-small" data-remove="${escapeHtml(ch.channelId)}">🗑 Hapus</button>
@@ -182,7 +249,10 @@ function renderDetail() {
   panel.classList.remove('hidden');
   $('detailTitle').textContent = `Detail — ${ch.title}`;
   const recentList = (d.recent || []).map((v) => `<li>${escapeHtml(v.title)} <span class="muted">(${fmtWIB(v.publishedAt)})</span></li>`).join('') || '<li class="muted">Tidak ada data.</li>';
-  const monet = d.monet;
+  const yppD = yppView(d);
+  const trendD = state.trends ? state.trends[selectedChannelId] : null;
+  const trendLine = !trendD || !trendD.hasBaseline ? 'mulai tercatat'
+    : `${trendD.subsDelta >= 0 ? '+' : ''}${fmtNum(trendD.subsDelta)} subs · ${trendD.hoursDelta >= 0 ? '+' : ''}${fmtNum1(trendD.hoursDelta)} jam / ${trendD.daysSpan} hari`;
   $('detailBody').innerHTML = `
     <div class="detail-card">
       <h3>Video Terakhir (Publik)</h3>
@@ -200,15 +270,17 @@ function renderDetail() {
       <h3>Jam Tayang &amp; Analytics</h3>
       <p>28 hari: <strong>${fmtHours(d.watch28.hours)}</strong></p>
       <p>12 bulan: <strong>${fmtHours(d.watch365.hours)}</strong></p>
+      <p>Tren 7 hari: <strong>${trendLine}</strong></p>
       <p class="muted">Tanggal data Analytics terakhir: ${fmtDateShort(d.analyticsEndDate)}</p>
       ${d.analyticsError ? `<p class="muted">Analytics gagal: ${escapeHtml(d.analyticsError)}</p>` : ''}
       ${d.revenue28 !== null && d.revenue28 !== undefined ? `<p class="muted">Revenue 28h (estimasi): $${d.revenue28}</p>` : ''}
     </div>
     <div class="detail-card">
-      <h3>Monet (Perkiraan)</h3>
-      <p><strong>${MONET_LABEL[monet.status] || monet.status}</strong> ${monet.manual ? '(override manual)' : '(otomatis)'}</p>
-      <p class="muted">licensedContent: ${monet.licensedCount}/${monet.total} video terbaru · confidence: ${monet.confidenceLabel || monet.confidence}</p>
-      <p class="muted">⚠ Ini PERKIRAAN, bukan status resmi. Cek YouTube Studio &gt; Earn untuk status resmi.</p>
+      <h3>Syarat Monetisasi (YPP)</h3>
+      ${yppD ? `<p>Subs: <strong>${fmtNum(yppD.subs.value)} / ${fmtNum(yppD.subs.target)}</strong> ${yppD.subs.met ? '<span class="ypp-done-text">✓ TERPENUHI</span>' : ''}</p>
+      <p>Jam tayang 12 bln: <strong>${fmtNum1(yppD.hours.value)} / ${fmtNum(yppD.hours.target)}</strong> ${yppD.hours.met ? '<span class="ypp-done-text">✓ TERPENUHI</span>' : ''}</p>
+      <p><strong>${YPP_LABEL[yppD.display] || yppD.display}</strong> ${yppD.manual ? '(override manual)' : '(otomatis)'}</p>` : '<p class="muted">Belum ada data.</p>'}
+      <p class="muted">Syarat angka saja (1.000 subs + 4.000 jam/12 bln). Keputusan akhir tetap di YouTube Studio &gt; Earn.</p>
       <p class="muted">Di-refresh: ${fmtWIB(d.fetchedAt)} · Kuota dipakai refresh ini: ${d.quotaSpentThisRefresh} unit</p>
     </div>`;
 }
@@ -311,8 +383,156 @@ function cycleManualMonet(channelId) {
   window.bringas.setManualMonet(channelId, next).then(async () => {
     state = await window.bringas.getState();
     renderAll();
-    setStatus(next === null ? 'Monet kembali ke perkiraan otomatis.' : `Monet manual: ${next === 'monet' ? 'Monet' : 'Belum'}.`);
+    setStatus(next === null ? 'Monet kembali ke pelacak otomatis.' : `Monet manual: ${next === 'monet' ? 'Monet' : 'Belum'}.`);
   }).catch((e) => setStatus(`Gagal ubah monet manual: ${e.message || e}`));
+}
+
+// ---- Upload video (v2.2) ----
+const UPLOAD_COST_UNITS = 1600;
+let uploadFile = { path: '', name: '', size: 0 };
+let uploadBusy = false;
+
+function uploadQuotaRemaining() {
+  const q = state.quota;
+  return q ? Math.max(0, (q.limit || 10000) - (q.used || 0)) : 0;
+}
+
+function openUploadModal() {
+  const sel = $('upChannel');
+  sel.innerHTML = state.channels.map((ch) => {
+    const d = snapshotOf(ch.channelId);
+    const subs = d ? fmtNum(d.subscriberCount) : '—';
+    return `<option value="${escapeHtml(ch.channelId)}">${escapeHtml(maskName(ch.title))} · ${subs} subs</option>`;
+  }).join('');
+  $('upFile').value = '';
+  $('upFileInfo').textContent = 'Belum ada file dipilih.';
+  $('upTitle').value = '';
+  $('upDesc').value = '';
+  $('upPrivacy').value = 'unlisted';
+  $('upPublishAtWrap').classList.add('hidden');
+  $('upPublishAt').value = '';
+  $('upConfirmBox').classList.add('hidden');
+  $('upResult').innerHTML = '';
+  $('upProgressWrap').classList.add('hidden');
+  $('upProgressFill').style.width = '0%';
+  $('upProgressText').textContent = '';
+  $('btnReauthUpload').classList.add('hidden');
+  uploadFile = { path: '', name: '', size: 0 };
+  updateUploadCost();
+  updateUploadReadyHint();
+  $('uploadModal').classList.remove('hidden');
+}
+
+function updateUploadCost() {
+  $('upCost').textContent = `Biaya upload: ~${UPLOAD_COST_UNITS.toLocaleString('id-ID')} unit kuota (sisa hari ini: ${fmtNum(uploadQuotaRemaining())}).`;
+}
+
+function updateUploadReadyHint() {
+  const ch = state.channels.find((c) => c.channelId === $('upChannel').value);
+  const hint = $('upReadyHint');
+  if (!ch || ch.uploadReady === true) { hint.textContent = ''; hint.classList.add('hidden'); return; }
+  hint.innerHTML = 'Channel ini belum login ulang untuk upload (scope baru youtube.upload). Klik <strong>Login Ulang</strong> di bawah — login dengan akun Google pemilik channel ini — lalu coba upload lagi.';
+  hint.classList.remove('hidden');
+}
+
+function uploadShowError(msg) {
+  $('upResult').innerHTML = `<p class="up-error">${escapeHtml(msg)}</p>`;
+}
+
+function uploadShowOk(html) {
+  $('upResult').innerHTML = html;
+}
+
+function validateUploadClient() {
+  const errors = [];
+  const title = $('upTitle').value.trim();
+  if (!uploadFile.path) errors.push('Pilih file video dulu.');
+  if (!title) errors.push('Judul wajib diisi.');
+  else if (title.length > 100) errors.push('Judul maksimal 100 karakter.');
+  if ($('upDesc').value.length > 5000) errors.push('Deskripsi maksimal 5000 karakter.');
+  const privacy = $('upPrivacy').value;
+  if (privacy === 'scheduled') {
+    const v = $('upPublishAt').value;
+    if (!v) errors.push('Tanggal + jam publish wajib diisi untuk video terjadwal.');
+    else if (Number.isNaN(Date.parse(v)) || Date.parse(v) <= Date.now()) errors.push('Tanggal publish harus di masa depan.');
+  }
+  if (uploadQuotaRemaining() < UPLOAD_COST_UNITS) errors.push(`Kuota tidak cukup (butuh ~${UPLOAD_COST_UNITS.toLocaleString('id-ID')} unit, sisa ${fmtNum(uploadQuotaRemaining())}).`);
+  return errors;
+}
+
+function doUploadStart() {
+  // Langkah 1: validasi -> tampilkan ringkasan + minta konfirmasi eksplisit.
+  const errors = validateUploadClient();
+  if (errors.length) { uploadShowError(errors.join(' ')); return; }
+  const ch = state.channels.find((c) => c.channelId === $('upChannel').value);
+  const privacy = $('upPrivacy').value;
+  const pubText = privacy === 'scheduled' ? `Terjadwal: ${$('upPublishAt').value.replace('T', ' ')} WIB` : $('upPrivacy').selectedOptions[0].textContent;
+  $('upConfirmText').innerHTML = `Upload <strong>${escapeHtml(uploadFile.name)}</strong> (${fmtNum(uploadFile.size)} byte) ke channel <strong>${escapeHtml(maskName(ch ? ch.title : ''))}</strong> — <strong>${escapeHtml($('upTitle').value.trim())}</strong> (${escapeHtml(pubText)}). Biaya ~${UPLOAD_COST_UNITS.toLocaleString('id-ID')} unit kuota.`;
+  $('upConfirmBox').classList.remove('hidden');
+  $('upResult').innerHTML = '';
+}
+
+async function doUploadConfirm() {
+  if (uploadBusy) return;
+  const channelId = $('upChannel').value;
+  const privacy = $('upPrivacy').value;
+  const payload = {
+    channelId,
+    filePath: uploadFile.path,
+    fileName: uploadFile.name,
+    title: $('upTitle').value.trim(),
+    description: $('upDesc').value,
+    privacyStatus: privacy,
+    publishAt: privacy === 'scheduled' ? new Date($('upPublishAt').value).toISOString() : undefined,
+  };
+  uploadBusy = true;
+  $('btnConfirmUpload').disabled = true;
+  $('btnDoUpload').disabled = true;
+  $('upConfirmBox').classList.add('hidden');
+  $('upProgressWrap').classList.remove('hidden');
+  $('upProgressFill').style.width = '0%';
+  $('upProgressText').textContent = 'Mengunggah… 0%';
+  $('upResult').innerHTML = '';
+  try {
+    const out = await window.bringas.uploadVideo(payload);
+    $('upProgressFill').style.width = '100%';
+    $('upProgressText').textContent = 'Selesai ✓';
+    uploadShowOk(`<p class="up-ok">Upload berhasil! Video ID: <strong>${escapeHtml(out.videoId)}</strong></p><p><a href="${escapeHtml(out.url)}" target="_blank" rel="noreferrer">Buka di YouTube ↗</a></p><p class="muted">Data channel sudah di-refresh (draft/terjadwal ikut ke-update).</p>`);
+    state = await window.bringas.getState();
+    renderAll();
+    setStatus(`Upload selesai: ${out.videoId}`);
+  } catch (e) {
+    const msg = e.message || String(e);
+    uploadShowError(msg);
+    if (/Login ulang diperlukan/i.test(msg)) {
+      $('btnReauthUpload').classList.remove('hidden');
+    }
+    setStatus(`Upload gagal: ${msg}`);
+  } finally {
+    uploadBusy = false;
+    $('btnConfirmUpload').disabled = false;
+    $('btnDoUpload').disabled = false;
+  }
+}
+
+async function doReauthUpload() {
+  const channelId = $('upChannel').value;
+  setStatus('Membuka browser untuk login ulang Google…');
+  try {
+    const out = await window.bringas.reauthChannel(channelId);
+    state = await window.bringas.getState();
+    renderAll();
+    if (out && out.matched) {
+      $('btnReauthUpload').classList.add('hidden');
+      updateUploadReadyHint();
+      uploadShowOk('<p class="up-ok">Login ulang berhasil — scope upload sudah aktif. Silakan coba upload lagi.</p>');
+      setStatus('Login ulang berhasil.');
+    } else {
+      uploadShowError('Kamu login dengan akun Google yang berbeda (channel lain yang terhubung). Login ulang dengan akun pemilik channel ini.');
+    }
+  } catch (e) {
+    uploadShowError(`Login ulang gagal: ${e.message || e}`);
+  }
 }
 
 // ---- Events (delegation untuk tombol di dalam kartu) ----
@@ -341,6 +561,25 @@ $('channelGrid').addEventListener('click', (e) => {
 $('searchBox').addEventListener('input', renderCards);
 $('btnRefreshAll').addEventListener('click', doRefreshAll);
 $('btnAddChannel').addEventListener('click', doAddChannel);
+$('btnUpload').addEventListener('click', openUploadModal);
+$('btnCancelUpload').addEventListener('click', () => $('uploadModal').classList.add('hidden'));
+$('upChannel').addEventListener('change', () => { updateUploadCost(); updateUploadReadyHint(); });
+$('upFile').addEventListener('change', () => {
+  const f = $('upFile').files && $('upFile').files[0];
+  if (!f) { uploadFile = { path: '', name: '', size: 0 }; $('upFileInfo').textContent = 'Belum ada file dipilih.'; return; }
+  uploadFile = { path: f.path || '', name: f.name || '', size: f.size || 0 };
+  $('upFileInfo').textContent = `${uploadFile.name} — ${fmtNum(uploadFile.size)} byte`;
+  // Isi judul otomatis dari nama file (tanpa ekstensi) kalau judul masih kosong.
+  if (!$('upTitle').value.trim() && uploadFile.name) {
+    $('upTitle').value = uploadFile.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').slice(0, 100);
+  }
+});
+$('upPrivacy').addEventListener('change', () => {
+  $('upPublishAtWrap').classList.toggle('hidden', $('upPrivacy').value !== 'scheduled');
+});
+$('btnDoUpload').addEventListener('click', doUploadStart);
+$('btnConfirmUpload').addEventListener('click', doUploadConfirm);
+$('btnReauthUpload').addEventListener('click', doReauthUpload);
 $('btnExport').addEventListener('click', async () => {
   try {
     const out = await window.bringas.exportCsv();
@@ -378,6 +617,12 @@ if (window.bringas && window.bringas.on) {
   });
   window.bringas.on('bringas:auto-refresh-failed', (info) => {
     setStatus(`Auto-refresh gagal: ${info && info.error ? info.error : 'unknown'}`);
+  });
+  window.bringas.on('bringas:upload-progress', (info) => {
+    if (!info || !info.total) return;
+    const pct = Math.max(0, Math.min(100, Math.round(info.uploaded / info.total * 100)));
+    $('upProgressFill').style.width = pct + '%';
+    $('upProgressText').textContent = `Mengunggah… ${pct}% (${fmtNum(info.uploaded)} / ${fmtNum(info.total)} byte)`;
   });
 }
 

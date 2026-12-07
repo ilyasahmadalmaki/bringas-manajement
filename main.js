@@ -1,8 +1,8 @@
 'use strict';
 /**
- * main.js — BRINGAS MANAJEMENT Reader Desktop v1 (read-only).
- * Electron main process: window, menu, IPC, OAuth loopback, refresh.
- * TANPA upload / live / translate / AdSense. 1 project saja.
+ * main.js — BRINGAS MANAJEMENT v1.1 — baca + upload / jadwal.
+ * Electron main process: window, menu, IPC, OAuth loopback, refresh, upload.
+ * Tanpa live / translate / AdSense. 1 project saja.
  */
 
 const { app, BrowserWindow, Menu, ipcMain, shell, dialog } = require('electron');
@@ -13,9 +13,10 @@ const path = require('path');
 const { ChannelStore } = require('./src/lib/store');
 const { TokenStore } = require('./src/lib/tokenStore');
 const { QuotaLedger, COST } = require('./src/lib/quota');
-const { getChannel, getLatestPublicVideo, getRecentVideos, getDraftCount, getVideoDetails } = require('./src/lib/youtube');
+const { getChannel, getLatestPublicVideo, getRecentVideos, getDraftCount } = require('./src/lib/youtube');
 const { queryWatchTime28, queryWatchTime365, queryRevenue } = require('./src/lib/analytics');
-const { estimateMonetization, monetFromRevenue } = require('./src/lib/monet');
+const { yppProgress, yppDisplayLabel, rotationFlags, trendDelta } = require('./src/lib/ypp');
+const { validateUploadForm, buildUploadMetadata, isScopeError, uploadVideo, UPLOAD_COST } = require('./src/lib/upload');
 const { buildAuthUrl, exchangeCode, refreshAccessToken } = require('./src/lib/oauth');
 
 const DRAFT_MAX_PAGES = 20; // <=1000 video saat hitung draft
@@ -94,11 +95,9 @@ async function refreshOneChannel(channelId) {
   const drafts = await getDraftCount(info.uploadsPlaylistId, accessToken, undefined, { maxPages: DRAFT_MAX_PAGES });
   spend(drafts.pagesUsed * COST['playlistItems.list'] + Math.ceil(drafts.totalChecked / 50) * COST['videos.list']);
 
-  // 4) Video terbaru (20) untuk sinyal licensedContent — cost 1 + 1
+  // 4) Video terbaru (20) untuk detail view — cost 1
   const recent = await getRecentVideos(info.uploadsPlaylistId, accessToken, 20);
   spend(COST['playlistItems.list']);
-  const details = await getVideoDetails(recent.map((v) => v.videoId), accessToken);
-  spend(COST['videos.list']);
 
   // 5) Analytics — cost 0 (kuota terpisah). Gagal -> 0 jam, jangan gagalkan refresh.
   let watch28 = { minutes: 0, hours: 0, startDate: '', endDate: '' };
@@ -116,17 +115,15 @@ async function refreshOneChannel(channelId) {
   // 6) Revenue (opsional) — gagal -> null, bukan error.
   const revenue28 = await queryRevenue(channelId, accessToken, 28);
 
-  // 7) Perkiraan monetisasi (sinyal, BUKAN status resmi).
-  const monet = estimateMonetization(details, info.subscriberCount);
-  let monetStatus = monet.status;
-  if (revenue28 !== null && monetFromRevenue(revenue28) === 'kemungkinan-monet') {
-    monetStatus = 'kemungkinan-monet';
-  }
-  // Override manual user menang atas perkiraan otomatis.
+  // 7) Pelacak syarat monetisasi YPP (ganti estimasi licensedContent v2.1).
+  // Syarat angka saja (1.000 subs + 4.000 jam/12 bln); keputusan akhir di YouTube.
+  const ypp = yppProgress(info.subscriberCount, watch365.hours);
+  const autoStatus = ypp.ready ? 'siap' : 'proses';
+  // Override manual user menang atas pelacak otomatis.
   const manual = ch.manualMonet;
-  const monetDisplay = manual === 'monet' ? 'kemungkinan-monet'
-    : manual === 'belum' ? 'belum-ada-sinyal'
-    : monetStatus;
+  const monetDisplay = manual === 'monet' ? 'manual-monet'
+    : manual === 'belum' ? 'manual-belum'
+    : autoStatus;
 
   const snapshot = {
     channelId: info.id,
@@ -145,11 +142,13 @@ async function refreshOneChannel(channelId) {
     analyticsError,
     revenue28,
     monet: {
-      ...monet,
-      status: monetDisplay,
-      autoStatus: monet.status,
+      subs: ypp.subs,
+      hours: ypp.hours,
+      ready: ypp.ready,
+      status: autoStatus,
+      display: monetDisplay,
       manual: manual || null,
-      revenueSignal: revenue28 !== null ? monetFromRevenue(revenue28) : null,
+      autoStatus,
     },
     quotaSpentThisRefresh: spent,
     fetchedAt: new Date().toISOString(),
@@ -158,6 +157,15 @@ async function refreshOneChannel(channelId) {
 
   store.updateChannel(channelId, { title: info.title, thumbnail: info.thumbnail });
   store.setCache(channelId, snapshot);
+  // Histori tren: hanya kalau Analytics berhasil (jam 0 saat gagal = data palsu).
+  if (!analyticsError) {
+    store.recordHistory(channelId, {
+      date: snapshot.fetchedAt,
+      subs: info.subscriberCount,
+      watch28: watch28.hours,
+      watch365: watch365.hours,
+    });
+  }
   saveQuota();
   return snapshot;
 }
@@ -246,6 +254,8 @@ function startOAuthFlow() {
           return;
         }
         tokenStore.save(info.id, tokens.refresh_token);
+        // Token baru membawa semua scope (termasuk youtube.upload v2.2).
+        store.updateChannel(info.id, { uploadReady: true });
         // Refresh awal supaya tabel langsung terisi.
         let snapshot = null;
         try { snapshot = await refreshOneChannel(info.id); } catch (e) { snapshot = { error: e.message }; }
@@ -309,8 +319,8 @@ function buildMenu() {
       submenu: [
         { label: 'Tentang BRINGAS MANAJEMENT', click: () => dialog.showMessageBox(mainWindow, {
           type: 'info',
-          title: 'BRINGAS MANAJEMENT v1.0.0',
-          message: 'BRINGAS MANAJEMENT — Reader Desktop v1 (read-only).\n\nBaca banyak channel YouTube sekaligus. Tanpa upload, tanpa live.\nMonet di aplikasi ini hanya PERKIRAAN; status resmi ada di YouTube Studio > Earn.',
+          title: 'BRINGAS MANAJEMENT v1.1.0',
+          message: 'BRINGAS MANAJEMENT v1.1.0 — baca + upload / jadwal.\n\nBaca banyak channel YouTube sekaligus, upload & jadwalkan video dari aplikasi.\nMonet di aplikasi ini hanya pelacak syarat angka YPP; status resmi ada di YouTube Studio > Earn.',
         }) },
       ],
     },
@@ -334,14 +344,32 @@ function scheduleAutoRefresh() {
 }
 
 function registerIpc() {
-  ipcMain.handle('bringas:getState', () => ({
-    channels: store.getChannels(),
-    cache: store.getAllCache(),
-    settings: { ...store.getSettings(), clientSecret: store.getSettings().clientSecret ? '••••••••' : '' },
-    quota: quota.toJSON(),
-    quotaResetLabel: quota.resetLabel,
-    lastRefreshAt,
-  }));
+  ipcMain.handle('bringas:getState', () => {
+    const channels = store.getChannels();
+    const cache = store.getAllCache();
+    const history = store.getAllHistory();
+    // Rotasi + tren dihitung di main (satu implementasi di ypp.js) lalu dikirim ke renderer.
+    const rotation = rotationFlags(channels.map((ch) => {
+      const snap = cache[ch.channelId];
+      const d = snap ? snap.data : null;
+      return { channelId: ch.channelId, latestPublicISO: d && d.latestPublic ? d.latestPublic.publishedAt : null };
+    }));
+    const trends = {};
+    for (const ch of channels) {
+      trends[ch.channelId] = trendDelta(history[ch.channelId] || []);
+    }
+    return {
+      channels,
+      cache,
+      history,
+      rotation,
+      trends,
+      settings: { ...store.getSettings(), clientSecret: store.getSettings().clientSecret ? '••••••••' : '' },
+      quota: quota.toJSON(),
+      quotaResetLabel: quota.resetLabel,
+      lastRefreshAt,
+    };
+  });
 
   ipcMain.handle('bringas:addChannel', async () => {
     // Jumlah channel TIDAK dibatasi (v2.1).
@@ -361,14 +389,84 @@ function registerIpc() {
     return { ok: store.removeChannel(channelId) };
   });
 
+  // Login ulang OAuth untuk SATU channel (v2.2: token lama tidak punya scope upload).
+  // Harus login dengan akun Google pemilik channel ini. Token baru menggantikan yang lama.
+  ipcMain.handle('bringas:reauthChannel', async (_e, channelId) => {
+    const out = await startOAuthFlow();
+    const matched = Boolean(out && out.channel && out.channel.channelId === channelId);
+    return { ...out, matched };
+  });
+
+  // Upload video ke channel yang dipilih (v2.2). Hanya jalan atas perintah eksplisit user.
+  ipcMain.handle('bringas:uploadVideo', async (_e, payload) => {
+    const { channelId, filePath, fileName, title, description, privacyStatus, publishAt } = payload || {};
+    const ch = store.getChannel(channelId);
+    if (!ch) throw new Error('Channel tidak ditemukan.');
+    const fs = require('fs');
+    let stat;
+    try {
+      stat = fs.statSync(filePath);
+    } catch {
+      throw new Error('File video tidak ditemukan. Pilih ulang file-nya.');
+    }
+    if (!stat.isFile() || stat.size <= 0) throw new Error('File video tidak valid (kosong / bukan file).');
+    const check = validateUploadForm({
+      title, description, privacyStatus, publishAt, filePath, fileSize: stat.size,
+    });
+    if (!check.ok) throw new Error(check.errors.join(' '));
+    if (!quota.canSpend(UPLOAD_COST)) {
+      throw new Error(`Kuota tidak cukup untuk upload (butuh ~${UPLOAD_COST.toLocaleString('id-ID')} unit, sisa ${quota.remaining}). ${quota.resetLabel}.`);
+    }
+    const accessToken = await getAccessToken(channelId);
+    const metadata = buildUploadMetadata({ title, description, privacyStatus, publishAt });
+    const win = mainWindow;
+    const onProgress = ({ uploaded, total }) => {
+      if (win && !win.isDestroyed()) {
+        win.webContents.send('bringas:upload-progress', { channelId, uploaded, total });
+      }
+    };
+    let result;
+    try {
+      result = await uploadVideo({ accessToken, filePath, fileSize: stat.size, metadata, onProgress });
+    } catch (e) {
+      if (isScopeError(e)) {
+        store.updateChannel(channelId, { uploadReady: false });
+        const err = new Error('Login ulang diperlukan untuk mengaktifkan upload (token channel ini belum punya scope youtube.upload). Klik "Login Ulang" lalu coba upload lagi.');
+        err.code = 'NEED_REAUTH';
+        throw err;
+      }
+      throw e;
+    }
+    // Sukses: catat kuota (hanya kalau video benar-benar ter-upload), lalu refresh channel.
+    quota.record(UPLOAD_COST);
+    saveQuota();
+    let snapshot = null;
+    try { snapshot = await refreshOneChannel(channelId); } catch (e) { snapshot = { error: e.message }; }
+    return { videoId: result.videoId, url: result.url, fileName: fileName || '', quota: quota.toJSON(), snapshot };
+  });
+
   ipcMain.handle('bringas:setManualMonet', async (_e, channelId, value) => {
     const ok = store.setManualMonet(channelId, value);
     const cached = store.getCache(channelId);
-    if (ok && cached) {
+    if (ok && cached && cached.data.monet) {
       const manual = value;
-      const auto = cached.data.monet ? cached.data.monet.autoStatus : cached.data.monet.status;
-      const status = manual === 'monet' ? 'kemungkinan-monet' : manual === 'belum' ? 'belum-ada-sinyal' : auto;
-      cached.data.monet = { ...cached.data.monet, status, manual: manual || null };
+      // Hitung ulang status otomatis dari angka mentah (tahan terhadap cache lama).
+      const ypp = yppProgress(
+        cached.data.subscriberCount || 0,
+        cached.data.watch365 ? cached.data.watch365.hours : 0,
+      );
+      const auto = ypp.ready ? 'siap' : 'proses';
+      const display = manual === 'monet' ? 'manual-monet' : manual === 'belum' ? 'manual-belum' : auto;
+      cached.data.monet = {
+        ...cached.data.monet,
+        subs: ypp.subs,
+        hours: ypp.hours,
+        ready: ypp.ready,
+        status: auto,
+        display,
+        manual: manual || null,
+        autoStatus: auto,
+      };
       store.setCache(channelId, cached.data);
     }
     return { ok };
@@ -403,7 +501,7 @@ function registerIpc() {
         d ? d.subscriberCount : '',
         d ? d.watch28.hours : '',
         d ? d.watch365.hours : '',
-        d ? d.monet.status : '',
+        d && d.monet ? yppDisplayLabel(d.monet.display || d.monet.status) : '',
         d ? formatDateShortID(d.analyticsEndDate) : '',
       ]);
     }

@@ -14,6 +14,7 @@ const COST = Object.freeze({
   'channels.list': 1,
   'playlistItems.list': 1,
   'videos.list': 1,
+  'videos.insert': 1600, // upload — dicatat di handler upload (main.js), bukan refresh.
   'search.list': 100, // DILARANG dipakai — hanya dicatat agar tidak ada yang iseng pakai.
   analytics: 0,
 });

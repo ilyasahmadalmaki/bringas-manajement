@@ -75,6 +75,24 @@ test('TokenStore: safeStorage override (mock) dipakai kalau ada', () => {
   assert.equal(ts.get('UC9'), 'tok-xyz');
 });
 
+test('ChannelStore: histori tren — 1 titik/hari, hapus ikut channel', () => {
+  const dir = tmpDir();
+  const store = new ChannelStore(path.join(dir, 'data.json'));
+  store.addChannel({ channelId: 'UC1', title: 'Satu' });
+  assert.deepEqual(store.getHistory('UC1'), []);
+  assert.ok(store.recordHistory('UC1', { date: '2026-12-01T08:00:00Z', subs: 100, watch28: 10, watch365: 100 }));
+  assert.ok(store.recordHistory('UC1', { date: '2026-12-01T20:00:00Z', subs: 105, watch28: 12, watch365: 110 }));
+  assert.equal(store.getHistory('UC1').length, 1); // hari sama diganti
+  assert.equal(store.getHistory('UC1')[0].subs, 105);
+  assert.ok(store.recordHistory('UC1', { date: '2026-12-02T08:00:00Z', subs: 106, watch28: 13, watch365: 115 }));
+  assert.equal(store.getHistory('UC1').length, 2);
+  // Persist + hapus channel ikut hapus histori.
+  const store2 = new ChannelStore(path.join(dir, 'data.json'));
+  assert.equal(store2.getHistory('UC1').length, 2);
+  assert.ok(store2.removeChannel('UC1'));
+  assert.deepEqual(store2.getHistory('UC1'), []);
+});
+
 test('ChannelStore: addChannel/updateChannel menyimpan thumbnail (avatar)', () => {
   const dir = tmpDir();
   const store = new ChannelStore(path.join(dir, 'data.json'));

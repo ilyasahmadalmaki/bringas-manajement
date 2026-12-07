@@ -9,6 +9,8 @@ const SCOPES = [
   'https://www.googleapis.com/auth/youtube.readonly',
   'https://www.googleapis.com/auth/yt-analytics.readonly',
   'https://www.googleapis.com/auth/yt-analytics-monetary.readonly',
+  // v2.2: upload — scope baru; token lama TIDAK punya scope ini, user harus login ulang sekali.
+  'https://www.googleapis.com/auth/youtube.upload',
 ];
 
 const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';

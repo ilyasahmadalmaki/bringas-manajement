@@ -9,6 +9,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { appendHistoryPoint } = require('./ypp');
 
 const DEFAULT_SETTINGS = Object.freeze({
   clientId: '',
@@ -22,6 +23,7 @@ function defaultData() {
     settings: { ...DEFAULT_SETTINGS },
     channels: [],
     cache: {},
+    history: {}, // {channelId: [{date, subs, watch28, watch365}]} — 1 titik/hari, maks 90 hari
     quota: null,
   };
 }
@@ -56,6 +58,7 @@ class ChannelStore {
         settings: { ...DEFAULT_SETTINGS, ...(parsed.settings || {}) },
         channels: Array.isArray(parsed.channels) ? parsed.channels : [],
         cache: parsed.cache && typeof parsed.cache === 'object' ? parsed.cache : {},
+        history: parsed.history && typeof parsed.history === 'object' ? parsed.history : {},
       };
     } catch {
       // File rusak -> mulai dari kosong, jangan crash aplikasi.
@@ -135,6 +138,7 @@ class ChannelStore {
     const before = this.data.channels.length;
     this.data.channels = this.data.channels.filter((c) => c.channelId !== channelId);
     delete this.data.cache[channelId];
+    delete this.data.history[channelId];
     this.save();
     return this.data.channels.length < before;
   }
@@ -163,6 +167,29 @@ class ChannelStore {
 
   getAllCache() {
     return { ...this.data.cache };
+  }
+
+  // ---- Histori tren (1 titik/hari, maks 90 hari) ----
+  /** @param {string} channelId @param {{date:string,subs:number,watch28:number,watch365:number}} point */
+  recordHistory(channelId, point) {
+    if (!channelId || !point) return false;
+    const current = Array.isArray(this.data.history[channelId]) ? this.data.history[channelId] : [];
+    this.data.history[channelId] = appendHistoryPoint(current, point);
+    this.save();
+    return true;
+  }
+
+  getHistory(channelId) {
+    const h = this.data.history[channelId];
+    return Array.isArray(h) ? h.map((p) => ({ ...p })) : [];
+  }
+
+  getAllHistory() {
+    const out = {};
+    for (const [k, v] of Object.entries(this.data.history || {})) {
+      out[k] = Array.isArray(v) ? v.map((p) => ({ ...p })) : [];
+    }
+    return out;
   }
 
   // ---- Kuota (state QuotaLedger) ----
