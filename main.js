@@ -18,7 +18,6 @@ const { queryWatchTime28, queryWatchTime365, queryRevenue } = require('./src/lib
 const { estimateMonetization, monetFromRevenue } = require('./src/lib/monet');
 const { buildAuthUrl, exchangeCode, refreshAccessToken } = require('./src/lib/oauth');
 
-const MAX_CHANNELS = 10;
 const DRAFT_MAX_PAGES = 20; // <=1000 video saat hitung draft
 
 let mainWindow = null;
@@ -345,9 +344,7 @@ function registerIpc() {
   }));
 
   ipcMain.handle('bringas:addChannel', async () => {
-    if (store.getChannels().length >= MAX_CHANNELS) {
-      throw new Error(`Maksimal ${MAX_CHANNELS} channel.`);
-    }
+    // Jumlah channel TIDAK dibatasi (v2.1).
     return startOAuthFlow();
   });
 

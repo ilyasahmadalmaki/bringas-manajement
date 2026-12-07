@@ -32,42 +32,16 @@
   </div>
 </header>
 
-<div class="disclaimer">
-  ⚠ <strong>Monet di aplikasi ini hanya PERKIRAAN</strong> (sinyal licensedContent + subscriber),
-  bukan status resmi YouTube. Status resmi yang authoritative:
-  <strong>YouTube Studio &gt; Earn</strong>.
-</div>
-
 <main>
   <div class="toolbar">
-    <input id="searchBox" type="search" placeholder="🔍 Cari channel… (nama / ID)" aria-label="Cari channel">
+    <input id="searchBox" type="search" placeholder="🔍 Cari channel… (nama)" aria-label="Cari channel">
     <span id="statusLine" class="status-line">Memuat…</span>
     <label class="auto-label" title="Auto-refresh interval bisa diubah di Settings">
       Auto-refresh: <span id="autoInterval">10 mnt</span>
     </label>
   </div>
 
-  <div class="table-wrap">
-    <table id="channelTable">
-      <thead>
-        <tr>
-          <th data-sort="title">Nama Channel <span class="sort-arrow"></span></th>
-          <th data-sort="videoCount">Video Upload <span class="sort-arrow"></span></th>
-          <th data-sort="latestPublic">Terakhir Publik (WIB) <span class="sort-arrow"></span></th>
-          <th data-sort="draft">Draft <span class="sort-arrow"></span></th>
-          <th data-sort="subscriberCount">Subscriber <span class="sort-arrow"></span></th>
-          <th data-sort="watch28">Jam Tayang 28h <span class="sort-arrow"></span></th>
-          <th data-sort="watch365">Jam Tayang 12bln <span class="sort-arrow"></span></th>
-          <th data-sort="monet">Monet (perkiraan) <span class="sort-arrow"></span></th>
-          <th>Status</th>
-          <th>Aksi</th>
-        </tr>
-      </thead>
-      <tbody id="channelBody">
-        <tr><td colspan="10" class="empty">Belum ada channel. Klik <strong>+ Tambah Channel</strong> untuk menghubungkan channel YouTube (login Google, read-only).</td></tr>
-      </tbody>
-    </table>
-  </div>
+  <div id="channelGrid" class="card-grid" aria-live="polite"></div>
 
   <section id="detailPanel" class="detail hidden" aria-live="polite">
     <div class="detail-head">

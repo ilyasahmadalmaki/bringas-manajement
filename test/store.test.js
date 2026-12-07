@@ -11,17 +11,18 @@ function tmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'bringas-test-'));
 }
 
-test('ChannelStore: tambah / duplikat / maks 10 / hapus / cache / settings', () => {
+test('ChannelStore: tambah / duplikat / TANPA batas jumlah / hapus / cache / settings', () => {
   const dir = tmpDir();
   const store = new ChannelStore(path.join(dir, 'data.json'));
   assert.equal(store.getChannels().length, 0);
   assert.ok(store.addChannel({ channelId: 'UC1', title: 'Satu' }).ok);
   assert.ok(!store.addChannel({ channelId: 'UC1', title: 'Satu' }).ok);
-  for (let i = 2; i <= 10; i++) assert.ok(store.addChannel({ channelId: `UC${i}`, title: `C${i}` }).ok);
-  assert.equal(store.addChannel({ channelId: 'UC11', title: 'Lebih' }).reason, 'maksimal 10 channel');
+  // v2.1: jumlah channel TIDAK dibatasi — 11 channel (dulu mentok 10) harus bisa.
+  for (let i = 2; i <= 11; i++) assert.ok(store.addChannel({ channelId: `UC${i}`, title: `C${i}` }).ok);
+  assert.equal(store.getChannels().length, 11);
   // Persist: load ulang dari file yang sama.
   const store2 = new ChannelStore(path.join(dir, 'data.json'));
-  assert.equal(store2.getChannels().length, 10);
+  assert.equal(store2.getChannels().length, 11);
   // Cache snapshot.
   store2.setCache('UC1', { videoCount: 5 });
   const c = store2.getCache('UC1');

@@ -66,6 +66,21 @@ function avatarHtml(ch, d) {
   return `<span class="avatar"><img src="${escapeHtml(url)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()"><span class="avatar-initial">${initial}</span></span>`;
 }
 
+/**
+ * Sensor nama channel untuk tampilan tabel (v2.1).
+ * Aturan: >= 7 karakter -> 2 huruf awal + '*****' + 4 huruf akhir
+ * (amNGDrivi -> am*****rivi, Pemburu Squishy -> Pe*****ishy);
+ * 3-6 karakter -> 1 huruf awal + '*****' + 1 huruf akhir;
+ * <= 2 karakter / kosong -> '*****' penuh.
+ * Nama lengkap hanya tampil di detail view.
+ */
+function maskName(title) {
+  const chars = [...String(title == null ? '' : title).trim()];
+  if (chars.length >= 7) return chars.slice(0, 2).join('') + '*****' + chars.slice(-4).join('');
+  if (chars.length >= 3) return chars[0] + '*****' + chars[chars.length - 1];
+  return '*****';
+}
+
 function snapshotOf(channelId) {
   const c = state.cache[channelId];
   return c ? c.data : null;
@@ -78,6 +93,7 @@ function sortValue(ch, key) {
     case 'videoCount': return d ? d.videoCount : -1;
     case 'latestPublic': return d && d.latestPublic ? d.latestPublic.publishedAt : '';
     case 'draft': return d ? d.drafts.draft : -1;
+    case 'scheduled': return d && d.drafts && typeof d.drafts.scheduled === 'number' ? d.drafts.scheduled : -1;
     case 'subscriberCount': return d ? d.subscriberCount : -1;
     case 'watch28': return d ? d.watch28.hours : -1;
     case 'watch365': return d ? d.watch365.hours : -1;
@@ -91,11 +107,12 @@ function renderHeader() {
   $('quotaValue').textContent = q ? `${fmtNum(q.limit - q.used)} / ${fmtNum(q.limit)}` : '—';
   $('quotaLabel').textContent = state.quotaResetLabel || '';
   $('lastRefresh').textContent = state.lastRefreshAt ? fmtWIB(state.lastRefreshAt) : '—';
-  $('channelCount').textContent = `${state.channels.length} / 10 channel`;
+  $('channelCount').textContent = `${state.channels.length} channel`;
   $('autoInterval').textContent = `${state.settings.refreshIntervalMinutes || 10} mnt`;
 }
 
-function renderTable() {
+/** Kartu per channel (v2.1): ganti tabel. Urutan tampilan tetap nama A-Z. */
+function renderCards() {
   const q = ($('searchBox').value || '').trim().toLowerCase();
   const rows = state.channels
     .filter((ch) => !q || (ch.title || '').toLowerCase().includes(q) || ch.channelId.toLowerCase().includes(q))
@@ -107,15 +124,15 @@ function renderTable() {
       return 0;
     });
 
-  const body = $('channelBody');
+  const grid = $('channelGrid');
   if (rows.length === 0) {
-    body.innerHTML = state.channels.length === 0
-      ? '<tr><td colspan="10" class="empty">Belum ada channel. Klik <strong>+ Tambah Channel</strong> untuk menghubungkan channel YouTube (login Google, read-only).</td></tr>'
-      : '<tr><td colspan="10" class="empty">Tidak ada channel yang cocok dengan pencarian.</td></tr>';
+    grid.innerHTML = state.channels.length === 0
+      ? '<div class="empty">Belum ada channel. Klik <strong>+ Tambah Channel</strong> untuk menghubungkan channel YouTube (login Google, read-only).</div>'
+      : '<div class="empty">Tidak ada channel yang cocok dengan pencarian.</div>';
     return;
   }
 
-  body.innerHTML = rows.map((ch) => {
+  grid.innerHTML = rows.map((ch) => {
     const d = snapshotOf(ch.channelId);
     const cacheEntry = state.cache[ch.channelId];
     const monet = d ? d.monet : null;
@@ -126,32 +143,34 @@ function renderTable() {
       : cacheEntry && cacheEntry.isCache && d.isCache !== false
         ? '<span class="badge badge-cache">Cache</span>'
         : '<span class="badge badge-fresh">Live</span>';
+    // v2.1: judul video DIHAPUS dari tampilan ringkas — hanya tanggal + jam WIB.
     const latest = d && d.latestPublic ? fmtWIB(d.latestPublic.publishedAt) : '—';
+    // v2.1: jam tayang — kalau Analytics gagal, JANGAN tampil "0 jam" polos.
+    const watchErr = d && d.analyticsError ? escapeHtml(d.analyticsError) : '';
+    const watchCell = (h) => h === null || h === undefined ? '—'
+      : watchErr ? `<span class="warn" title="Analytics gagal: ${watchErr}">— ⚠️</span>` : fmtHours(h);
+    // v2.1: terjadwal — fallback 0 / '—' untuk snapshot lama tanpa field ini.
+    const schedCount = d && d.drafts && typeof d.drafts.scheduled === 'number' ? d.drafts.scheduled : 0;
+    const schedLast = d && d.drafts ? d.drafts.lastScheduled : null;
     const manualBtn = monet
       ? `<button class="btn btn-small monet-toggle" data-monet="${escapeHtml(ch.channelId)}" title="Override manual: klik untuk ganti Otomatis → Monet → Belum">${monet.manual ? 'Manual: ' + (monet.manual === 'monet' ? 'Monet' : 'Belum') : 'Otomatis'}</button>`
       : '';
-    return `<tr data-channel="${escapeHtml(ch.channelId)}" class="${selectedChannelId === ch.channelId ? 'selected' : ''}">
-      <td><div class="channel-cell">${avatarHtml(ch, d)}<div class="channel-text"><strong>${escapeHtml(ch.title)}</strong><span class="channel-id">${escapeHtml(ch.channelId)}</span></div></div></td>
-      <td class="num">${d ? fmtNum(d.videoCount) : '—'}</td>
-      <td>${latest}${d && d.latestPublic ? `<br><span style="color:var(--muted);font-size:11px">${escapeHtml(d.latestPublic.title)}</span>` : ''}</td>
-      <td class="num">${d ? fmtNum(d.drafts.draft) : '—'}${d ? `<br><span style="color:var(--muted);font-size:11px">${d.drafts.private} private · ${d.drafts.unlisted} unlisted</span>` : ''}</td>
-      <td class="num">${d ? fmtNum(d.subscriberCount) : '—'}</td>
-      <td class="num">${d ? fmtHours(d.watch28.hours) : '—'}</td>
-      <td class="num">${d ? fmtHours(d.watch365.hours) : '—'}</td>
-      <td>${monet ? `<span class="badge ${monetCls}">${MONET_LABEL[monet.status] || monet.status}</span>${manualBtn}` : '—'}</td>
-      <td>${statusBadge}</td>
-      <td>
-        <button class="btn btn-small" data-refresh="${escapeHtml(ch.channelId)}">⟳</button>
-        <button class="btn btn-small" data-remove="${escapeHtml(ch.channelId)}">🗑</button>
-      </td>
-    </tr>`;
+    return `<article data-channel="${escapeHtml(ch.channelId)}" class="channel-card${selectedChannelId === ch.channelId ? ' selected' : ''}">
+      <div class="card-head">${avatarHtml(ch, d)}<strong>${escapeHtml(maskName(ch.title))}</strong>${statusBadge}</div>
+      <div class="card-row"><span class="card-label">Video Upload</span><span class="card-value">${d ? fmtNum(d.videoCount) : '—'}</span></div>
+      <div class="card-row"><span class="card-label">Terakhir Publik</span><span class="card-value">${latest}</span></div>
+      <div class="card-row"><span class="card-label">Draft</span><span class="card-value">${d ? fmtNum(d.drafts.draft) : '—'}${d ? `<span class="card-sub">${d.drafts.private} private · ${d.drafts.unlisted} unlisted</span>` : ''}</span></div>
+      <div class="card-row"><span class="card-label">Terjadwal</span><span class="card-value">${d ? fmtNum(schedCount) : '—'}${d ? `<span class="card-sub">terakhir ${schedLast ? fmtWIB(schedLast) : '—'}</span>` : ''}</span></div>
+      <div class="card-row"><span class="card-label">Subscriber</span><span class="card-value">${d ? fmtNum(d.subscriberCount) : '—'}</span></div>
+      <div class="card-row"><span class="card-label">Jam Tayang 28h</span><span class="card-value">${watchCell(d ? d.watch28.hours : null)}</span></div>
+      <div class="card-row"><span class="card-label">Jam Tayang 12bln</span><span class="card-value">${watchCell(d ? d.watch365.hours : null)}</span></div>
+      <div class="card-row"><span class="card-label">Monet (perkiraan)</span><span class="card-value">${monet ? `<span class="badge ${monetCls}">${MONET_LABEL[monet.status] || monet.status}</span>${manualBtn}` : '—'}</span></div>
+      <div class="card-actions">
+        <button class="btn btn-small" data-refresh="${escapeHtml(ch.channelId)}">⟳ Refresh</button>
+        <button class="btn btn-small" data-remove="${escapeHtml(ch.channelId)}">🗑 Hapus</button>
+      </div>
+    </article>`;
   }).join('');
-
-  // Tandai header sort aktif.
-  document.querySelectorAll('#channelTable th[data-sort]').forEach((th) => {
-    th.classList.remove('sorted-asc', 'sorted-desc');
-    if (th.dataset.sort === sortKey) th.classList.add(sortDir === 1 ? 'sorted-asc' : 'sorted-desc');
-  });
 }
 
 function renderDetail() {
@@ -173,6 +192,7 @@ function renderDetail() {
     <div class="detail-card">
       <h3>Draft (5 Terbaru)</h3>
       <p>Draft: <strong>${fmtNum(d.drafts.draft)}</strong> (${d.drafts.private} private · ${d.drafts.unlisted} unlisted)</p>
+      <p>Terjadwal: <strong>${fmtNum(typeof d.drafts.scheduled === 'number' ? d.drafts.scheduled : 0)}</strong>${d.drafts.lastScheduled ? ` · terakhir ${fmtWIB(d.drafts.lastScheduled)}` : ''}</p>
       <p class="muted">Dihitung dari uploads playlist (max ${d.drafts.pagesUsed} halaman${d.drafts.truncated ? ' — terpotong, channel besar' : ''}).</p>
       <ul>${recentList}</ul>
     </div>
@@ -195,7 +215,7 @@ function renderDetail() {
 
 function renderAll() {
   renderHeader();
-  renderTable();
+  renderCards();
   renderDetail();
 }
 
@@ -295,8 +315,8 @@ function cycleManualMonet(channelId) {
   }).catch((e) => setStatus(`Gagal ubah monet manual: ${e.message || e}`));
 }
 
-// ---- Events (delegation untuk tombol di dalam tabel) ----
-$('channelBody').addEventListener('click', (e) => {
+// ---- Events (delegation untuk tombol di dalam kartu) ----
+$('channelGrid').addEventListener('click', (e) => {
   const refreshBtn = e.target.closest('[data-refresh]');
   if (refreshBtn) { e.stopPropagation(); doRefreshOne(refreshBtn.dataset.refresh); return; }
   const removeBtn = e.target.closest('[data-remove]');
@@ -310,24 +330,15 @@ $('channelBody').addEventListener('click', (e) => {
   }
   const monetBtn = e.target.closest('[data-monet]');
   if (monetBtn) { e.stopPropagation(); cycleManualMonet(monetBtn.dataset.monet); return; }
-  const row = e.target.closest('tr[data-channel]');
-  if (row) {
-    selectedChannelId = selectedChannelId === row.dataset.channel ? null : row.dataset.channel;
-    renderTable();
+  const card = e.target.closest('[data-channel]');
+  if (card) {
+    selectedChannelId = selectedChannelId === card.dataset.channel ? null : card.dataset.channel;
+    renderCards();
     renderDetail();
   }
 });
 
-document.querySelectorAll('#channelTable th[data-sort]').forEach((th) => {
-  th.addEventListener('click', () => {
-    const key = th.dataset.sort;
-    if (sortKey === key) sortDir *= -1;
-    else { sortKey = key; sortDir = 1; }
-    renderTable();
-  });
-});
-
-$('searchBox').addEventListener('input', renderTable);
+$('searchBox').addEventListener('input', renderCards);
 $('btnRefreshAll').addEventListener('click', doRefreshAll);
 $('btnAddChannel').addEventListener('click', doAddChannel);
 $('btnExport').addEventListener('click', async () => {
@@ -339,7 +350,7 @@ $('btnExport').addEventListener('click', async () => {
 $('btnSettings').addEventListener('click', openSettings);
 $('btnSaveSettings').addEventListener('click', saveSettings);
 $('btnCancelSettings').addEventListener('click', () => $('settingsModal').classList.add('hidden'));
-$('btnCloseDetail').addEventListener('click', () => { selectedChannelId = null; renderTable(); renderDetail(); });
+$('btnCloseDetail').addEventListener('click', () => { selectedChannelId = null; renderCards(); renderDetail(); });
 $('btnConfirmRemove').addEventListener('click', async () => {
   $('confirmModal').classList.add('hidden');
   if (!pendingRemoveId) return;

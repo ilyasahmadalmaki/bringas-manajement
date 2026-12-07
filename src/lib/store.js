@@ -14,7 +14,6 @@ const DEFAULT_SETTINGS = Object.freeze({
   clientId: '',
   clientSecret: '',
   refreshIntervalMinutes: 10,
-  maxChannels: 10,
 });
 
 function defaultData() {
@@ -112,9 +111,7 @@ class ChannelStore {
     if (this.data.channels.some((c) => c.channelId === ch.channelId)) {
       return { ok: false, reason: 'channel sudah ditambahkan' };
     }
-    if (this.data.channels.length >= (this.data.settings.maxChannels || 10)) {
-      return { ok: false, reason: 'maksimal 10 channel' };
-    }
+    // Jumlah channel TIDAK dibatasi (v2.1: patokan 10 dihapus atas permintaan user).
     this.data.channels.push({
       channelId: ch.channelId,
       title: ch.title || ch.channelId,

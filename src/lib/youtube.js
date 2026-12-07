@@ -135,11 +135,14 @@ async function getRecentVideos(playlistId, accessToken, max = 20, fetchFn) {
  * @param {string} accessToken
  * @param {Function} [fetchFn]
  * @param {{maxPages?:number}} [opts] maxPages default 20 (<=1000 video, hemat kuota)
- * @returns {Promise<{draft:number, private:number, unlisted:number, pagesUsed:number, totalChecked:number, truncated:boolean}>}
+ * @returns {Promise<{draft:number, private:number, unlisted:number, scheduled:number, lastScheduled:(string|null), pagesUsed:number, totalChecked:number, truncated:boolean}>}
+ * scheduled = video dengan status.publishAt di masa depan (terjadwal, belum tayang);
+ * lastScheduled = publishAt paling jauh di antara video terjadwal (ISO string) atau null.
+ * Dibaca dari loop videos.list part=status yang sama — TANPA panggilan API tambahan.
  */
 async function getDraftCount(playlistId, accessToken, fetchFn, opts = {}) {
   const maxPages = opts.maxPages || 20;
-  if (!playlistId) return { draft: 0, private: 0, unlisted: 0, pagesUsed: 0, totalChecked: 0, truncated: false };
+  if (!playlistId) return { draft: 0, private: 0, unlisted: 0, scheduled: 0, lastScheduled: null, pagesUsed: 0, totalChecked: 0, truncated: false };
   const ids = [];
   let pageToken;
   let pagesUsed = 0;
@@ -162,8 +165,12 @@ async function getDraftCount(playlistId, accessToken, fetchFn, opts = {}) {
   } while (pageToken && pagesUsed < maxPages);
 
   // videos.list part=status, batch 50 id — 1 unit per batch.
+  // publishAt dibaca di loop yang sama: video dengan publishAt di masa depan = terjadwal.
+  const now = Date.now();
   let priv = 0;
   let unl = 0;
+  let scheduled = 0;
+  let lastScheduled = null;
   for (let i = 0; i < ids.length; i += 50) {
     const batch = ids.slice(i, i + 50);
     const url = buildUrl('/videos', { part: 'status', id: batch.join(',') });
@@ -172,9 +179,15 @@ async function getDraftCount(playlistId, accessToken, fetchFn, opts = {}) {
       const s = it.status ? it.status.privacyStatus : '';
       if (s === 'private') priv += 1;
       else if (s === 'unlisted') unl += 1;
+      const pub = it.status ? it.status.publishAt : '';
+      const pubMs = pub ? Date.parse(pub) : NaN;
+      if (Number.isFinite(pubMs) && pubMs > now) {
+        scheduled += 1;
+        if (!lastScheduled || pubMs > Date.parse(lastScheduled)) lastScheduled = pub;
+      }
     }
   }
-  return { draft: priv + unl, private: priv, unlisted: unl, pagesUsed, totalChecked: ids.length, truncated };
+  return { draft: priv + unl, private: priv, unlisted: unl, scheduled, lastScheduled, pagesUsed, totalChecked: ids.length, truncated };
 }
 
 /**

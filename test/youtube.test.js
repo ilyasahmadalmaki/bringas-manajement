@@ -86,9 +86,64 @@ test('getDraftCount: paginasi + batch videos.list 50, tanpa search.list', async 
   assert.equal(r.draft, 2);
   assert.equal(r.private, 1);
   assert.equal(r.unlisted, 1);
+  assert.equal(r.scheduled, 0);
+  assert.equal(r.lastScheduled, null);
   assert.equal(r.pagesUsed, 1);
   assert.equal(r.totalChecked, 3);
   assert.ok(!calls.some((u) => u.includes('/search')), 'search.list tidak boleh dipakai');
+});
+
+test('getDraftCount: terjadwal = publishAt masa depan, lastScheduled = paling jauh', async () => {
+  const fetchFn = async (url) => {
+    if (url.includes('/playlistItems')) {
+      return { ok: true, status: 200, json: async () => ({
+        items: [1, 2, 3, 4].map((n) => ({ snippet: { resourceId: { videoId: `v${n}` } } })),
+      }) };
+    }
+    if (url.includes('/videos')) {
+      return { ok: true, status: 200, json: async () => ({
+        items: [
+          { id: 'v1', status: { privacyStatus: 'private', publishAt: '2999-01-10T10:00:00Z' } },
+          { id: 'v2', status: { privacyStatus: 'private', publishAt: '2999-03-20T10:00:00Z' } },
+          { id: 'v3', status: { privacyStatus: 'private', publishAt: '2000-01-01T10:00:00Z' } },
+          { id: 'v4', status: { privacyStatus: 'unlisted' } },
+        ],
+      }) };
+    }
+    throw new Error('unexpected ' + url);
+  };
+  const r = await getDraftCount('UU123', 'tok', fetchFn);
+  assert.equal(r.scheduled, 2);
+  assert.equal(r.lastScheduled, '2999-03-20T10:00:00Z');
+  assert.equal(r.private, 3);
+  assert.equal(r.unlisted, 1);
+  assert.equal(r.draft, 4);
+});
+
+test('getDraftCount: tanpa publishAt masa depan -> scheduled 0, lastScheduled null', async () => {
+  const fetchFn = async (url) => {
+    if (url.includes('/playlistItems')) {
+      return { ok: true, status: 200, json: async () => ({
+        items: [{ snippet: { resourceId: { videoId: 'v1' } } }],
+      }) };
+    }
+    if (url.includes('/videos')) {
+      return { ok: true, status: 200, json: async () => ({
+        items: [{ id: 'v1', status: { privacyStatus: 'private', publishAt: '2020-05-05T10:00:00Z' } }],
+      }) };
+    }
+    throw new Error('unexpected ' + url);
+  };
+  const r = await getDraftCount('UU123', 'tok', fetchFn);
+  assert.equal(r.scheduled, 0);
+  assert.equal(r.lastScheduled, null);
+});
+
+test('getDraftCount: playlist kosong -> scheduled 0, lastScheduled null', async () => {
+  const fetchFn = async () => ({ ok: true, status: 200, json: async () => ({ items: [] }) });
+  const r = await getDraftCount('', 'tok', fetchFn);
+  assert.equal(r.scheduled, 0);
+  assert.equal(r.lastScheduled, null);
 });
 
 test('getVideoDetails: licensedContent terbaca', async () => {
